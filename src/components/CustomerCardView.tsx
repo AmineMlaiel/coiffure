@@ -37,6 +37,9 @@ import {
   VALIDATION,
 } from '../types';
 import { BrandMark } from './BrandMark';
+import { GoogleWalletButton } from './GoogleWalletButton';
+import { PWAInstallButton } from './PWAInstallButton';
+import { SaveCardPassButton } from './SaveCardPassButton';
 
 type CardTab = 'card' | 'appointments' | 'history' | 'profile';
 
@@ -86,6 +89,7 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
   const loadBundle = useCallback(async () => {
     setLoading(true);
     setNotFound(false);
+    const cacheKey = `dish_offline_card_${isDemo ? 'demo' : 'live'}_${cardToken}`;
     try {
       const data = await dataService.getCustomerCardBundle(isDemo, cardToken);
       if (!data) {
@@ -95,6 +99,26 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
         setBundle(data);
         setCorrName(data.customer.fullName);
         setCorrPhone(data.customer.phoneNumber);
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify(data));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+    } catch {
+      // Offline fallback: load last cached snapshot of this customer's card
+      try {
+        const cached = localStorage.getItem(cacheKey);
+        if (cached) {
+          const parsed = JSON.parse(cached) as CustomerCardBundle;
+          setBundle(parsed);
+          setCorrName(parsed.customer.fullName);
+          setCorrPhone(parsed.customer.phoneNumber);
+        } else {
+          setNotFound(true);
+        }
+      } catch {
+        setNotFound(true);
       }
     } finally {
       setLoading(false);
@@ -413,6 +437,22 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
           {copiedLink ? <Check className="w-4 h-4 text-emerald-400 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
           <span>{copiedLink ? t.card.linkCopied : t.card.copyCardLink}</span>
         </button>
+      </div>
+
+      {/* 100% Free Offline Card Save Options (PNG Pass + Home Screen App + optional Google Wallet if configured) */}
+      <div className="space-y-2 pt-1">
+        <SaveCardPassButton
+          customer={customer}
+          settings={settings}
+          personalUrl={personalUrl}
+        />
+        <PWAInstallButton />
+        <GoogleWalletButton
+          customer={customer}
+          settings={settings}
+          personalUrl={personalUrl}
+          isDemo={isDemo}
+        />
       </div>
 
       <p className="text-[11px] text-zinc-500 text-center">{t.card.showQrToBarber}</p>

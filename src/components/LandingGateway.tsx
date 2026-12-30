@@ -14,6 +14,7 @@ import { loadDemoStore } from '../lib/demoData';
 import { sanitizePhoneForTel } from '../lib/schedule';
 import { DISH_DEFAULT_SERVICES, LanguageCode, ShopSettings } from '../types';
 import { ShopPosterFrame } from './BrandMark';
+import { PWAInstallButton } from './PWAInstallButton';
 import { ShopQrModal } from './QrModal';
 
 interface LandingGatewayProps {
@@ -166,6 +167,7 @@ export const LandingGateway: React.FC<LandingGatewayProps> = ({
                     <QrCode className="w-4 h-4 text-[#C6A255]" />
                     <span>Shop QR</span>
                   </button>
+                  <PWAInstallButton compact />
                 </div>
               </div>
 

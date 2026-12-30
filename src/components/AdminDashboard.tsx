@@ -63,6 +63,7 @@ import { BrandMark } from './BrandMark';
 import { CustomerDetailDrawer } from './CustomerDetailDrawer';
 import { QrScannerModal, ShopQrModal } from './QrModal';
 import { WeeklySchedulePanel } from './WeeklySchedulePanel';
+import { walletClient } from '../lib/walletClient';
 
 type AdminSection =
   | 'overview'
@@ -266,6 +267,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleConfirmPaidHaircut = async (customer: Customer) => {
     const res = await dataService.confirmPaidHaircut(isDemo, customer, 'Haircut', 15);
+    if (!isDemo) {
+      void walletClient.syncCustomerPass(customer.cardToken);
+    }
     await loadData();
     showToast(
       res.unlockedReward
@@ -282,6 +286,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       let rewardsUnlocked = 0;
       for (const cust of targets) {
         const r = await dataService.confirmPaidHaircut(isDemo, cust, 'Haircut', 15);
+        if (!isDemo) {
+          void walletClient.syncCustomerPass(cust.cardToken);
+        }
         if (r.unlockedReward) rewardsUnlocked++;
       }
       setBatchTokens(new Set());
@@ -298,12 +305,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleRedeemFreeHaircut = async (customer: Customer, reward?: Reward) => {
     await dataService.redeemFreeHaircut(isDemo, customer, reward);
+    if (!isDemo) {
+      void walletClient.syncCustomerPass(customer.cardToken);
+    }
     await loadData();
     showToast(`Redeemed free haircut for ${customer.fullName} (0 stamps added).`);
   };
 
   const handleVoidVisit = async (visit: Visit, customer: Customer, reason: string) => {
     await dataService.voidMistakenVisit(isDemo, visit, customer, reason);
+    if (!isDemo) {
+      void walletClient.syncCustomerPass(customer.cardToken);
+    }
     await loadData();
     showToast(`Corrected mistaken visit for ${customer.fullName} (logged in Audit Log).`);
   };

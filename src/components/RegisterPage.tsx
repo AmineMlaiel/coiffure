@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowLeft, ArrowRight, CheckCircle2, Phone, Scissors, ShieldCheck, User } from 'lucide-react';
 import { dataService } from '../lib/dataService';
 import { Translations } from '../lib/i18n';
+import { walletClient } from '../lib/walletClient';
 import { Customer, ShopSettings, VALIDATION } from '../types';
 import { BrandMark } from './BrandMark';
 
@@ -43,6 +44,19 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     setSubmitting(true);
     try {
       const customer = await dataService.registerCustomer(isDemo, trimmedName, trimmedPhone);
+      const isTopWindow = typeof window !== 'undefined' && window.self === window.top;
+      if (!isDemo && isTopWindow) {
+        const walletRes = await walletClient.createSaveLink(customer.cardToken);
+        if (
+          walletRes.configured &&
+          walletRes.saveUrl &&
+          walletRes.saveUrl.startsWith('https://pay.google.com/gp/v/save/')
+        ) {
+          window.history.replaceState({}, '', `/card/${customer.cardToken}`);
+          window.location.href = walletRes.saveUrl;
+          return;
+        }
+      }
       onRegistered(customer);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to register right now. Please try again.');
