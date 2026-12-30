@@ -1,0 +1,515 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Primitives & Helpers
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidToken(token) {
+      return token is string && token.size() >= 24 && token.size() <= 64 && token.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'bouhmid2002net@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidTimeStr(t) {
+      return t is string && t.size() == 5 && t.matches('^[0-9]{2}:[0-9]{2}$');
+    }
+
+    function isValidSlotKey(k) {
+      return k is string && k.size() == 16 && k.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
+    // =========================================================================
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'displayName', 'createdAt'])
+        && data.keys().hasOnly(['email', 'displayName', 'createdAt'])
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.createdAt is timestamp;
+    }
+
+    function isValidShopSettings(data) {
+      return data.keys().hasAll(['shopName', 'shopPhone', 'timezone', 'currency', 'stampsRequired', 'updatedAt'])
+        && data.keys().hasOnly([
+          'shopName', 'sinceYear', 'shopLogo', 'shopAddress', 'shopPhone',
+          'shopInstagram', 'timezone', 'currency', 'stampsRequired', 'bookingNotice', 'updatedAt'
+        ])
+        && data.shopName is string && data.shopName.size() >= 2 && data.shopName.size() <= 80
+        && isOptionalString(data, 'sinceYear', 16)
+        && isOptionalString(data, 'shopLogo', 300)
+        && isOptionalString(data, 'shopAddress', 160)
+        && data.shopPhone is string && data.shopPhone.size() >= 6 && data.shopPhone.size() <= 30
+        && isOptionalString(data, 'shopInstagram', 60)
+        && data.timezone is string && data.timezone.size() >= 3 && data.timezone.size() <= 60
+        && data.currency is string && data.currency.size() >= 2 && data.currency.size() <= 10
+        && data.stampsRequired is int && data.stampsRequired >= 1 && data.stampsRequired <= 20
+        && isOptionalString(data, 'bookingNotice', 300)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWeeklyAvailability(data) {
+      return data.keys().hasAll(['appointmentDuration', 'days', 'dateOverrides', 'updatedAt'])
+        && data.keys().hasOnly(['appointmentDuration', 'days', 'dateOverrides', 'updatedAt'])
+        && data.appointmentDuration is int && data.appointmentDuration >= 10 && data.appointmentDuration <= 180
+        && data.days is map && data.days.size() <= 7
+        && data.dateOverrides is map && data.dateOverrides.size() <= 90
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data, tokenPathId) {
+      return data.keys().hasAll([
+          'customerId', 'cardToken', 'fullName', 'phoneNumber', 'createdAt',
+          'totalPaidHaircuts', 'currentStamps', 'availableFreeHaircuts',
+          'totalRewardsEarned', 'totalRewardsRedeemed'
+        ])
+        && data.keys().hasOnly([
+          'customerId', 'cardToken', 'fullName', 'phoneNumber', 'createdAt',
+          'totalPaidHaircuts', 'currentStamps', 'availableFreeHaircuts',
+          'totalRewardsEarned', 'totalRewardsRedeemed',
+          'lastHaircutDate', 'nextAppointmentDate', 'nextAppointmentTime', 'nextAppointmentStatus'
+        ])
+        && data.customerId is string && data.customerId.size() >= 4 && data.customerId.size() <= 32 && data.customerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidToken(data.cardToken) && data.cardToken == tokenPathId
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80
+        && data.phoneNumber is string && data.phoneNumber.size() >= 6 && data.phoneNumber.size() <= 24
+        && data.createdAt is timestamp
+        && data.totalPaidHaircuts is int && data.totalPaidHaircuts >= 0 && data.totalPaidHaircuts <= 10000
+        && data.currentStamps is int && data.currentStamps >= 0 && data.currentStamps <= 5
+        && data.availableFreeHaircuts is int && data.availableFreeHaircuts >= 0 && data.availableFreeHaircuts <= 100
+        && data.totalRewardsEarned is int && data.totalRewardsEarned >= 0 && data.totalRewardsEarned <= 2000
+        && data.totalRewardsRedeemed is int && data.totalRewardsRedeemed >= 0 && data.totalRewardsRedeemed <= 2000
+        && isOptionalString(data, 'lastHaircutDate', 32)
+        && isOptionalString(data, 'nextAppointmentDate', 16)
+        && isOptionalString(data, 'nextAppointmentTime', 16)
+        && (
+          !('nextAppointmentStatus' in data) ||
+          data.nextAppointmentStatus == null ||
+          data.nextAppointmentStatus in ['pending', 'confirmed', 'cancelled', 'rejected', 'completed']
+        );
+    }
+
+    function isValidCustomerInitialCounters(data) {
+      return data.totalPaidHaircuts == 0
+        && data.currentStamps == 0
+        && data.availableFreeHaircuts == 0
+        && data.totalRewardsEarned == 0
+        && data.totalRewardsRedeemed == 0
+        && (!('lastHaircutDate' in data) || data.lastHaircutDate == null)
+        && (!('nextAppointmentDate' in data) || data.nextAppointmentDate == null)
+        && (!('nextAppointmentTime' in data) || data.nextAppointmentTime == null)
+        && (!('nextAppointmentStatus' in data) || data.nextAppointmentStatus == null);
+    }
+
+    function isValidVisit(data, visitPathId) {
+      return data.keys().hasAll([
+          'visitId', 'customerId', 'cardToken', 'customerName', 'visitType',
+          'stampEarned', 'visitDate', 'confirmedBy', 'voided', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'visitId', 'customerId', 'cardToken', 'customerName', 'visitType',
+          'stampEarned', 'priceTnd', 'serviceName', 'visitDate', 'confirmedBy',
+          'voided', 'voidReason', 'createdAt'
+        ])
+        && isValidId(data.visitId) && data.visitId == visitPathId
+        && data.customerId is string && data.customerId.size() >= 4 && data.customerId.size() <= 32 && data.customerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidToken(data.cardToken)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
+        && data.visitType in ['paid_haircut', 'free_haircut']
+        && data.stampEarned is int && data.stampEarned >= 0 && data.stampEarned <= 1
+        && (!('priceTnd' in data) || data.priceTnd == null || (data.priceTnd is number && data.priceTnd >= 0 && data.priceTnd <= 2000))
+        && isOptionalString(data, 'serviceName', 80)
+        && data.visitDate is string && data.visitDate.size() >= 10 && data.visitDate.size() <= 32
+        && data.confirmedBy is string && data.confirmedBy.size() >= 2 && data.confirmedBy.size() <= 160
+        && data.voided is bool
+        && isOptionalString(data, 'voidReason', 200)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReward(data, rewardPathId) {
+      return data.keys().hasAll([
+          'rewardId', 'customerId', 'cardToken', 'customerName', 'status', 'earnedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'rewardId', 'customerId', 'cardToken', 'customerName', 'status', 'earnedAt', 'redeemedAt', 'createdAt'
+        ])
+        && isValidId(data.rewardId) && data.rewardId == rewardPathId
+        && data.customerId is string && data.customerId.size() >= 4 && data.customerId.size() <= 32 && data.customerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidToken(data.cardToken)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
+        && data.status in ['available', 'redeemed', 'voided']
+        && data.earnedAt is string && data.earnedAt.size() >= 10 && data.earnedAt.size() <= 32
+        && isOptionalString(data, 'redeemedAt', 32)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAppointment(data, apptPathId) {
+      return data.keys().hasAll([
+          'appointmentId', 'slotKey', 'customerName', 'phoneNumber',
+          'date', 'startTime', 'endTime', 'status', 'bookingSource', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'appointmentId', 'slotKey', 'customerId', 'cardToken', 'customerName',
+          'phoneNumber', 'serviceName', 'date', 'startTime', 'endTime',
+          'status', 'bookingSource', 'notes', 'createdAt',
+          'confirmedAt', 'cancelledAt', 'completedAt'
+        ])
+        && isValidId(data.appointmentId) && data.appointmentId == apptPathId
+        && isValidSlotKey(data.slotKey)
+        && isOptionalString(data, 'customerId', 32)
+        && isOptionalString(data, 'cardToken', 64)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
+        && data.phoneNumber is string && data.phoneNumber.size() >= 6 && data.phoneNumber.size() <= 24
+        && isOptionalString(data, 'serviceName', 80)
+        && isValidDateStr(data.date)
+        && isValidTimeStr(data.startTime)
+        && isValidTimeStr(data.endTime)
+        && data.status in ['pending', 'confirmed', 'cancelled', 'rejected', 'completed']
+        && data.bookingSource in ['customer', 'manual']
+        && isOptionalString(data, 'notes', 240)
+        && data.createdAt is timestamp
+        && isOptionalString(data, 'confirmedAt', 32)
+        && isOptionalString(data, 'cancelledAt', 32)
+        && isOptionalString(data, 'completedAt', 32);
+    }
+
+    function isValidSlotLock(data, lockPathId) {
+      return data.keys().hasAll(['slotKey', 'date', 'startTime', 'endTime', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'slotKey', 'date', 'startTime', 'endTime', 'status', 'appointmentId', 'blockReason', 'createdAt'
+        ])
+        && isValidSlotKey(data.slotKey) && data.slotKey == lockPathId
+        && isValidDateStr(data.date)
+        && isValidTimeStr(data.startTime)
+        && isValidTimeStr(data.endTime)
+        && data.status in ['pending', 'confirmed', 'blocked', 'completed']
+        && isOptionalString(data, 'appointmentId', 64)
+        && isOptionalString(data, 'blockReason', 120)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data, notifPathId, tokenPathId) {
+      return data.keys().hasAll(['notificationId', 'cardToken', 'type', 'message', 'createdAt', 'read'])
+        && data.keys().hasOnly(['notificationId', 'cardToken', 'type', 'message', 'createdAt', 'read'])
+        && isValidId(data.notificationId) && data.notificationId == notifPathId
+        && isValidToken(data.cardToken) && data.cardToken == tokenPathId
+        && data.type in [
+          'stamp_confirmed', 'reward_unlocked', 'reward_redeemed',
+          'appointment_submitted', 'appointment_confirmed', 'appointment_cancelled',
+          'appointment_rejected', 'appointment_completed', 'profile_updated'
+        ]
+        && data.message is string && data.message.size() >= 2 && data.message.size() <= 240
+        && data.createdAt is timestamp
+        && data.read is bool;
+    }
+
+    function isValidCorrectionRequest(data, reqPathId) {
+      return data.keys().hasAll([
+          'requestId', 'cardToken', 'customerId', 'currentName',
+          'requestedName', 'requestedPhone', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'requestId', 'cardToken', 'customerId', 'currentName',
+          'requestedName', 'requestedPhone', 'note', 'status', 'createdAt'
+        ])
+        && isValidId(data.requestId) && data.requestId == reqPathId
+        && isValidToken(data.cardToken)
+        && data.customerId is string && data.customerId.size() >= 4 && data.customerId.size() <= 32
+        && data.currentName is string && data.currentName.size() >= 2 && data.currentName.size() <= 80
+        && data.requestedName is string && data.requestedName.size() >= 2 && data.requestedName.size() <= 80
+        && data.requestedPhone is string && data.requestedPhone.size() >= 6 && data.requestedPhone.size() <= 24
+        && isOptionalString(data, 'note', 240)
+        && data.status in ['pending', 'resolved', 'dismissed']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logPathId) {
+      return data.keys().hasAll(['logId', 'action', 'actorEmail', 'targetId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['logId', 'action', 'actorEmail', 'targetId', 'summary', 'createdAt'])
+        && isValidId(data.logId) && data.logId == logPathId
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 64
+        && data.actorEmail is string && data.actorEmail.size() >= 5 && data.actorEmail.size() <= 160
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 64
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 240
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || (isVerified() && request.auth.uid == adminId));
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming()) && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName']);
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (settingId == 'shop' || settingId == 'weeklyAvailability');
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(settingId) && (
+        (settingId == 'shop' && isValidShopSettings(incoming()) && incoming().updatedAt == request.time) ||
+        (settingId == 'weeklyAvailability' && isValidWeeklyAvailability(incoming()) && incoming().updatedAt == request.time)
+      );
+      allow update: if isAdmin() && isValidId(settingId) && (
+        (settingId == 'shop' && isValidShopSettings(incoming()) && incoming().updatedAt == request.time) ||
+        (settingId == 'weeklyAvailability' && isValidWeeklyAvailability(incoming()) && incoming().updatedAt == request.time)
+      );
+      allow delete: if false;
+    }
+
+    match /customers/{cardToken} {
+      // Capability URL: exact get requires knowing the 24-64 char random cardToken.
+      // Listing customers is strictly restricted to verified barber admins (PII protection).
+      allow get: if isValidToken(cardToken);
+      allow list: if isAdmin();
+
+      // Registration: customers can self-register only with strictly zeroed counters.
+      allow create: if isValidToken(cardToken)
+        && isValidCustomer(incoming(), cardToken)
+        && incoming().createdAt == request.time
+        && (isAdmin() || isValidCustomerInitialCounters(incoming()));
+
+      // Only verified barber admin can modify stamps, rewards, next appointment, or profile.
+      allow update: if isAdmin()
+        && isValidToken(cardToken)
+        && isValidCustomer(incoming(), cardToken)
+        && incoming().createdAt == existing().createdAt
+        && incoming().cardToken == existing().cardToken
+        && incoming().customerId == existing().customerId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'phoneNumber', 'totalPaidHaircuts', 'currentStamps',
+          'availableFreeHaircuts', 'totalRewardsEarned', 'totalRewardsRedeemed',
+          'lastHaircutDate', 'nextAppointmentDate', 'nextAppointmentTime', 'nextAppointmentStatus'
+        ]);
+
+      allow delete: if isAdmin() && isValidToken(cardToken);
+
+      // Customer Personal Subcollections (Master Gate verifies parent customer exists)
+      match /visits/{visitId} {
+        allow get: if isValidToken(cardToken) && isValidId(visitId) && (isAdmin() || exists(/databases/$(database)/documents/customers/$(cardToken)));
+        allow list: if isValidToken(cardToken) && (isAdmin() || exists(/databases/$(database)/documents/customers/$(cardToken)));
+        allow create: if isAdmin() && isValidToken(cardToken) && isValidId(visitId)
+          && isValidVisit(incoming(), visitId)
+          && incoming().cardToken == cardToken
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/customers/$(cardToken));
+        allow update: if isAdmin() && isValidToken(cardToken) && isValidId(visitId)
+          && isValidVisit(incoming(), visitId)
+          && incoming().cardToken == existing().cardToken
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['voided', 'voidReason']);
+        allow delete: if false;
+      }
+
+      match /rewards/{rewardId} {
+        allow get: if isValidToken(cardToken) && isValidId(rewardId) && (isAdmin() || exists(/databases/$(database)/documents/customers/$(cardToken)));
+        allow list: if isValidToken(cardToken) && (isAdmin() || exists(/databases/$(database)/documents/customers/$(cardToken)));
+        allow create: if isAdmin() && isValidToken(cardToken) && isValidId(rewardId)
+          && isValidReward(incoming(), rewardId)
+          && incoming().cardToken == cardToken
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/customers/$(cardToken));
+        allow update: if isAdmin() && isValidToken(cardToken) && isValidId(rewardId)
+          && isValidReward(incoming(), rewardId)
+          && incoming().cardToken == existing().cardToken
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'redeemedAt']);
+        allow delete: if false;
+      }
+
+      match /appointments/{appointmentId} {
+        allow get: if isValidToken(cardToken) && isValidId(appointmentId) && (isAdmin() || exists(/databases/$(database)/documents/customers/$(cardToken)));
+        allow list: if isValidToken(cardToken) && (isAdmin() || exists(/databases/$(database)/documents/customers/$(cardToken)));
+        allow create: if isValidToken(cardToken) && isValidId(appointmentId)
+          && isValidAppointment(incoming(), appointmentId)
+          && incoming().cardToken == cardToken
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/customers/$(cardToken))
+          && (
+            isAdmin() || (
+              incoming().status == 'pending'
+              && incoming().bookingSource == 'customer'
+              && existsAfter(/databases/$(database)/documents/slotLocks/$(incoming().slotKey))
+              && existsAfter(/databases/$(database)/documents/appointments/$(appointmentId))
+            )
+          );
+        allow update: if isAdmin() && isValidToken(cardToken) && isValidId(appointmentId)
+          && isValidAppointment(incoming(), appointmentId)
+          && incoming().cardToken == existing().cardToken
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'confirmedAt', 'cancelledAt', 'completedAt', 'notes']);
+        allow delete: if isAdmin() && isValidToken(cardToken) && isValidId(appointmentId);
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isValidToken(cardToken) && isValidId(notificationId) && (isAdmin() || exists(/databases/$(database)/documents/customers/$(cardToken)));
+        allow list: if isValidToken(cardToken) && (isAdmin() || exists(/databases/$(database)/documents/customers/$(cardToken)));
+        allow create: if isValidToken(cardToken) && isValidId(notificationId)
+          && isValidNotification(incoming(), notificationId, cardToken)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/customers/$(cardToken))
+          && (isAdmin() || incoming().type == 'appointment_submitted');
+        allow update: if isValidToken(cardToken) && isValidId(notificationId)
+          && isValidNotification(incoming(), notificationId, cardToken)
+          && incoming().createdAt == existing().createdAt
+          && incoming().cardToken == existing().cardToken
+          && (
+            isAdmin() || (
+              incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+              && incoming().read == true
+              && exists(/databases/$(database)/documents/customers/$(cardToken))
+            )
+          );
+        allow delete: if isAdmin() && isValidToken(cardToken) && isValidId(notificationId);
+      }
+    }
+
+    // Admin-Only Global Operational Ledgers
+    match /visits/{visitId} {
+      allow get: if isAdmin() && isValidId(visitId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(visitId)
+        && isValidVisit(incoming(), visitId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/customers/$(incoming().cardToken));
+      allow update: if isAdmin() && isValidId(visitId)
+        && isValidVisit(incoming(), visitId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().cardToken == existing().cardToken
+        && incoming().diff(existing()).affectedKeys().hasOnly(['voided', 'voidReason']);
+      allow delete: if false;
+    }
+
+    match /rewards/{rewardId} {
+      allow get: if isAdmin() && isValidId(rewardId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(rewardId)
+        && isValidReward(incoming(), rewardId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/customers/$(incoming().cardToken));
+      allow update: if isAdmin() && isValidId(rewardId)
+        && isValidReward(incoming(), rewardId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().cardToken == existing().cardToken
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'redeemedAt']);
+      allow delete: if false;
+    }
+
+    match /appointments/{appointmentId} {
+      // Strictly admin-only reads so no customer PII (names/phones) can be read by others.
+      allow get: if isAdmin() && isValidId(appointmentId);
+      allow list: if isAdmin();
+      allow create: if isValidId(appointmentId)
+        && isValidAppointment(incoming(), appointmentId)
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() || (
+            incoming().status == 'pending'
+            && incoming().bookingSource == 'customer'
+            && isValidToken(incoming().cardToken)
+            && exists(/databases/$(database)/documents/customers/$(incoming().cardToken))
+            && existsAfter(/databases/$(database)/documents/slotLocks/$(incoming().slotKey))
+          )
+        );
+      allow update: if isAdmin() && isValidId(appointmentId)
+        && isValidAppointment(incoming(), appointmentId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'confirmedAt', 'cancelledAt', 'completedAt', 'notes']);
+      allow delete: if isAdmin() && isValidId(appointmentId);
+    }
+
+    // PII-Free Atomic Slot Reservation Locks
+    match /slotLocks/{slotKey} {
+      allow get: if isValidSlotKey(slotKey);
+      allow list: if isAdmin() || (resource.data.date is string && resource.data.date.size() == 10);
+      allow create: if isValidSlotKey(slotKey)
+        && isValidSlotLock(incoming(), slotKey)
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() || (
+            incoming().status == 'pending'
+            && incoming().appointmentId is string
+            && isValidId(incoming().appointmentId)
+            && existsAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId))
+          )
+        );
+      allow update: if isAdmin() && isValidSlotKey(slotKey)
+        && isValidSlotLock(incoming(), slotKey)
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'appointmentId', 'blockReason']);
+      allow delete: if isAdmin() && isValidSlotKey(slotKey);
+    }
+
+    // Customer Profile Correction Requests
+    match /correctionRequests/{requestId} {
+      allow get: if isAdmin() && isValidId(requestId);
+      allow list: if isAdmin();
+      allow create: if isValidId(requestId)
+        && isValidCorrectionRequest(incoming(), requestId)
+        && incoming().createdAt == request.time
+        && incoming().status == 'pending'
+        && exists(/databases/$(database)/documents/customers/$(incoming().cardToken));
+      allow update: if isAdmin() && isValidId(requestId)
+        && isValidCorrectionRequest(incoming(), requestId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().cardToken == existing().cardToken
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    // Immutable Administrative Audit Trail
+    match /auditLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId)
+        && isValidAuditLog(incoming(), logId)
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "Dish Barbershop — Barber Smart Card",
+  "description": "Digital customer loyalty card and appointment management system for Dish Barbershop (Since 1983), featuring a five-stamp reward card, QR registration, and private barber admin dashboard.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

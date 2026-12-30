@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-gold-300: #F4E3B2;
+  --color-gold-400: #DFC070;
+  --color-gold-500: #C6A255;
+  --color-gold-600: #9E7C36;
+  --color-obsidian-950: #0A0A0B;
+  --color-obsidian-900: #121215;
+  --color-obsidian-850: #18181C;
+  --color-obsidian-800: #222228;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #0A0A0B;
+    color: #F4F4F5;
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.card-metallic {
+  background:
+    radial-gradient(120% 90% at 100% 0%, rgba(198, 162, 85, 0.22) 0%, rgba(198, 162, 85, 0.04) 42%, transparent 72%),
+    linear-gradient(145deg, #17171B 0%, #0D0D10 55%, #151310 100%);
+  box-shadow:
+    0 24px 48px -18px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 0 rgba(244, 227, 178, 0.22);
+}
+
+.gold-shimmer-border {
+  border: 1px solid rgba(198, 162, 85, 0.34);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Custom subtle scrollbars for weekly schedule */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #121215;
+}
+::-webkit-scrollbar-thumb {
+  background: #2C2C34;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #C6A255;
+}
