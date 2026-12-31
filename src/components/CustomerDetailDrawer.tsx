@@ -4,6 +4,7 @@ import {
   ExternalLink,
   Gift,
   Phone,
+  RefreshCw,
   RotateCcw,
   Save,
   Scissors,
@@ -23,6 +24,7 @@ interface CustomerDetailDrawerProps {
   onRedeemFreeHaircut: (customer: Customer, reward?: Reward) => Promise<void>;
   onVoidVisit: (visit: Visit, customer: Customer, reason: string) => Promise<void>;
   onUpdateProfile: (customer: Customer, fullName: string, phoneNumber: string) => Promise<void>;
+  onSyncWallet?: (customer: Customer) => Promise<void>;
 }
 
 export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
@@ -36,8 +38,10 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
   onRedeemFreeHaircut,
   onVoidVisit,
   onUpdateProfile,
+  onSyncWallet,
 }) => {
   const [busy, setBusy] = useState(false);
+  const [syncingWallet, setSyncingWallet] = useState(false);
   const [confirmDuplicate, setConfirmDuplicate] = useState(false);
   const [voidingVisitId, setVoidingVisitId] = useState<string | null>(null);
   const [voidReason, setVoidReason] = useState('');
@@ -106,7 +110,25 @@ export const CustomerDetailDrawer: React.FC<CustomerDetailDrawerProps> = ({
               </button>
             </div>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
+            {onSyncWallet && (
+              <button
+                type="button"
+                disabled={syncingWallet}
+                onClick={async () => {
+                  setSyncingWallet(true);
+                  try {
+                    await onSyncWallet(customer);
+                  } finally {
+                    setSyncingWallet(false);
+                  }
+                }}
+                className="min-h-[40px] px-3 rounded-xl bg-zinc-800 text-[#F4E3B2] text-xs font-medium hover:bg-zinc-700 inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingWallet ? 'animate-spin' : ''}`} />
+                Sync Wallet
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onOpenCard(customer.cardToken)}

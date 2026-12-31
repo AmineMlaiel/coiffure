@@ -49,12 +49,14 @@ export const walletClient = {
    * Called by the authenticated Barber Admin Dashboard after awarding a stamp or redeeming a reward
    * so the customer's saved Google Wallet pass updates automatically.
    */
-  async syncCustomerPass(cardToken: string): Promise<void> {
+  async syncCustomerPass(
+    cardToken: string
+  ): Promise<{ synced: boolean; reason?: string; error?: string }> {
     try {
       const user = auth.currentUser;
-      if (!user) return;
+      if (!user) return { synced: false, reason: 'not_signed_in' };
       const idToken = await user.getIdToken();
-      await fetch('/api/wallet/sync', {
+      const resp = await fetch('/api/wallet/sync', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -62,8 +64,17 @@ export const walletClient = {
         },
         body: JSON.stringify({ cardToken }),
       });
+      const data = (await resp.json().catch(() => ({}))) as {
+        synced?: boolean;
+        reason?: string;
+        error?: string;
+      };
+      if (!resp.ok) {
+        return { synced: false, error: data.error || 'Wallet sync failed' };
+      }
+      return { synced: Boolean(data.synced), reason: data.reason };
     } catch {
-      // Non-blocking sync; Firestore remains the source of truth
+      return { synced: false, error: 'Network error during Wallet sync' };
     }
   },
 };

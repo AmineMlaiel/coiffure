@@ -214,6 +214,35 @@ function buildLoyaltyClass(issuerId: string, origin: string, overrideLogoUri?: s
   };
 }
 
+function buildStampVisual(currentStamps: number, availableFree: number): {
+  frontValue: string;
+  stripDetail: string;
+} {
+  const clamped = Math.max(0, Math.min(5, currentStamps));
+  const filled = '●';
+  const empty = '○';
+  const slots = Array.from({ length: 5 }, (_, i) => (i < clamped ? filled : empty));
+  const boxedSlots = slots.map((s) => `[ ${s} ]`).join(' ');
+
+  if (availableFree > 0 && clamped === 0) {
+    return {
+      frontValue: `★ ★ ★ ★ ★  (${availableFree} FREE)`,
+      stripDetail: `[ ★ ] [ ★ ] [ ★ ] [ ★ ] [ ★ ]  —  ${availableFree} Free Haircut Ready! Show this card to your barber.`,
+    };
+  }
+
+  const remaining = Math.max(0, 5 - clamped);
+  const rewardTail =
+    availableFree > 0
+      ? ` · ${availableFree} Free Haircut Ready!`
+      : ` · ${remaining} more paid cut${remaining === 1 ? '' : 's'} for 1 FREE cut`;
+
+  return {
+    frontValue: `${slots.join(' ')}  (${clamped}/5)`,
+    stripDetail: `${boxedSlots}${rewardTail}`,
+  };
+}
+
 function buildLoyaltyObject(
   issuerId: string,
   customer: AuthoritativeCustomer,
@@ -222,12 +251,13 @@ function buildLoyaltyObject(
   const classId = `${issuerId}.dish_barbershop_loyalty_v1`;
   const safeSuffix = customer.cardToken.replace(/[^a-zA-Z0-9._-]/g, '_');
   const objectId = `${issuerId}.${safeSuffix}`;
-  const cardUrl = `${origin}/card/${customer.cardToken}`;
-  const rewardLabel =
-    customer.availableFreeHaircuts > 0
-      ? `${customer.availableFreeHaircuts} Free Haircut Ready!`
-      : `${Math.max(0, 5 - customer.currentStamps)} cuts until free haircut`;
+  const bookingUrl = `${origin}/card/${customer.cardToken}?book=1`;
+  const { frontValue, stripDetail } = buildStampVisual(
+    customer.currentStamps,
+    customer.availableFreeHaircuts
+  );
 
+  // Clean Google Wallet pass: no QR barcode, clear 5-stamp visual progress, and ONLY the appointment link.
   return {
     id: objectId,
     classId,
@@ -235,50 +265,30 @@ function buildLoyaltyObject(
     accountId: customer.customerId,
     accountName: customer.fullName,
     loyaltyPoints: {
-      label: 'Stamps (5 = 1 Free)',
+      label: 'STAMPS (5 = 1 FREE)',
       balance: {
-        string: `${customer.currentStamps} / 5`,
+        string: frontValue,
       },
     },
     secondaryLoyaltyPoints: {
-      label: 'Free Haircuts',
+      label: 'FREE CUTS',
       balance: {
         int: customer.availableFreeHaircuts,
       },
     },
-    barcode: {
-      type: 'QR_CODE',
-      value: cardUrl,
-      alternateText: customer.customerId,
-    },
     textModulesData: [
       {
-        id: 'reward_status',
-        header: 'REWARD STATUS',
-        body: rewardLabel,
-      },
-      {
-        id: 'lifetime_cuts',
-        header: 'PAID HAIRCUTS',
-        body: `${customer.totalPaidHaircuts} lifetime · Haircut 15 DT`,
-      },
-      {
-        id: 'shop_contact',
-        header: 'DISH BARBERSHOP · SINCE 1983',
-        body: 'Phone: +216 50 785 436 · Instagram: @HAMMA.HMIDA',
+        id: 'stamp_places',
+        header: 'LOYALTY STAMPS',
+        body: stripDetail,
       },
     ],
     linksModuleData: {
       uris: [
         {
           id: 'book_appointment',
-          uri: cardUrl,
-          description: 'Book Appointment & View History',
-        },
-        {
-          id: 'call_shop',
-          uri: 'tel:+21650785436',
-          description: 'Call Dish Barbershop (+216 50 785 436)',
+          uri: bookingUrl,
+          description: 'Book Appointment',
         },
       ],
     },
@@ -403,6 +413,32 @@ async function startServer() {
       await ensureLoyaltyClassExists(creds, origin);
 
       const loyaltyObject = buildLoyaltyObject(creds.issuerId, customer, origin);
+
+      // If this customer already saved their pass previously, replace it via PUT now so any
+      // layout changes (like removing the QR code or adding 5-stamp places) apply immediately.
+      try {
+        const accessToken = await getGoogleWalletAccessToken(creds);
+        const existingResp = await fetch(
+          `${WALLET_API_BASE}/loyaltyObject/${encodeURIComponent(loyaltyObject.id)}`,
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+        if (existingResp.ok) {
+          await fetch(
+            `${WALLET_API_BASE}/loyaltyObject/${encodeURIComponent(loyaltyObject.id)}`,
+            {
+              method: 'PUT',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(loyaltyObject),
+            }
+          );
+        }
+      } catch {
+        // Non-fatal: JWT save link still creates or opens the object
+      }
+
       const claims = {
         iss: creds.clientEmail,
         aud: 'google',
@@ -453,13 +489,16 @@ async function startServer() {
       }
 
       const origin = getAppOrigin(req);
+      await ensureLoyaltyClassExists(creds, origin);
       const accessToken = await getGoogleWalletAccessToken(creds);
       const loyaltyObject = buildLoyaltyObject(creds.issuerId, customer, origin);
 
-      const patchResp = await fetch(
+      // Use PUT (full replace) so any previously saved card immediately removes the old QR barcode
+      // and displays the updated 5-stamp places on the customer's phone.
+      const putResp = await fetch(
         `${WALLET_API_BASE}/loyaltyObject/${encodeURIComponent(loyaltyObject.id)}`,
         {
-          method: 'PATCH',
+          method: 'PUT',
           headers: {
             Authorization: `Bearer ${accessToken}`,
             'Content-Type': 'application/json',
@@ -468,14 +507,15 @@ async function startServer() {
         }
       );
 
-      if (patchResp.status === 404) {
-        // Customer hasn't saved their pass to Google Wallet yet — nothing to patch
+      if (putResp.status === 404) {
+        // Customer hasn't saved their pass to Google Wallet yet — nothing to update
         res.json({ synced: false, configured: true, reason: 'not_saved_yet' });
         return;
       }
 
-      if (!patchResp.ok) {
-        throw new Error(`Wallet PATCH failed (HTTP ${patchResp.status})`);
+      if (!putResp.ok) {
+        const errBody = await putResp.text().catch(() => '');
+        throw new Error(`Wallet PUT failed (HTTP ${putResp.status}): ${errBody.slice(0, 180)}`);
       }
 
       res.json({ synced: true, configured: true });

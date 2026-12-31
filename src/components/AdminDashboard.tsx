@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { User as FirebaseUser } from 'firebase/auth';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import {
   ArrowLeft,
   Calendar,
@@ -31,6 +32,7 @@ import {
 import { AdminDashboardBundle, dataService } from '../lib/dataService';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
+  db,
   isBootstrappedAdmin,
   signInBarberWithGoogle,
   signOutBarber,
@@ -97,6 +99,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [section, setSection] = useState<AdminSection>('overview');
   const [bundle, setBundle] = useState<AdminDashboardBundle | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -144,11 +147,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const loadData = useCallback(async () => {
     if (!isAuthorizedAdmin) return;
     setLoading(true);
+    setLoadError(null);
     try {
       const data = await dataService.getAdminDashboardBundle(isDemo);
       setBundle(data);
       setEditSettings(data.settings);
       setEditAvail(JSON.parse(JSON.stringify(data.availability)));
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : 'Unable to load dashboard data. Tap Refresh to retry.'
+      );
     } finally {
       setLoading(false);
     }
@@ -158,6 +166,69 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (isDemo || (authReady && isAuthorizedAdmin)) {
       loadData();
     }
+  }, [isDemo, authReady, isAuthorizedAdmin, loadData]);
+
+  // Real-time Firestore listeners in Live Mode so new customer registrations & appointments
+  // submitted from phones appear immediately in the Barber Dashboard without refreshing.
+  useEffect(() => {
+    if (isDemo || !authReady || !isAuthorizedAdmin) return;
+
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        void loadData();
+      }, 350);
+    };
+
+    let firstAppt = true;
+    let firstCust = true;
+    let firstLock = true;
+
+    const unsubAppts = onSnapshot(
+      query(collection(db, 'appointments'), orderBy('createdAt', 'desc'), limit(300)),
+      () => {
+        if (firstAppt) {
+          firstAppt = false;
+          return;
+        }
+        scheduleRefresh();
+      },
+      () => {
+        // Ignore transient permission/network listener errors; manual refresh stays available
+      }
+    );
+
+    const unsubCusts = onSnapshot(
+      query(collection(db, 'customers'), orderBy('createdAt', 'desc'), limit(300)),
+      () => {
+        if (firstCust) {
+          firstCust = false;
+          return;
+        }
+        scheduleRefresh();
+      },
+      () => {}
+    );
+
+    const unsubLocks = onSnapshot(
+      query(collection(db, 'slotLocks'), limit(400)),
+      () => {
+        if (firstLock) {
+          firstLock = false;
+          return;
+        }
+        scheduleRefresh();
+      },
+      () => {}
+    );
+
+    return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      unsubAppts();
+      unsubCusts();
+      unsubLocks();
+    };
   }, [isDemo, authReady, isAuthorizedAdmin, loadData]);
 
   // Derived KPI metrics (8 required KPIs)
@@ -245,7 +316,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return `${window.location.origin}/register${isDemo ? '?demo=1' : ''}`;
   }, [isDemo]);
 
-  const handleQrDetected = (raw: string) => {
+  const handleQrDetected = async (raw: string) => {
     if (!bundle) return;
     const cleaned = raw.trim();
     // Extract cardToken from full URL `/card/<token>` or match directly by token or customerId
@@ -257,25 +328,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         c.customerId.toLowerCase() === lookupKey ||
         c.phoneNumber.replace(/\s+/g, '').includes(lookupKey.replace(/\s+/g, ''))
     );
-    if (found) {
-      setSelectedCustomerToken(found.cardToken);
-      showToast(`Opened card for ${found.fullName} (${found.customerId})`);
-    } else {
+    if (!found) {
       showToast(`No customer matched "${cleaned}".`);
+      return;
     }
+
+    setSelectedCustomerToken(found.cardToken);
+
+    const alreadyStampedToday = bundle.visits.some(
+      (v) =>
+        !v.voided &&
+        v.cardToken === found.cardToken &&
+        v.visitType === 'paid_haircut' &&
+        v.visitDate === today
+    );
+
+    if (found.availableFreeHaircuts > 0) {
+      showToast(`${found.fullName} has a Free Haircut ready! Redeem or add a paid cut below.`);
+      return;
+    }
+
+    if (alreadyStampedToday) {
+      showToast(`${found.fullName} was already stamped today — confirm manually if this is a second cut.`);
+      return;
+    }
+
+    await handleConfirmPaidHaircut(found);
   };
 
   const handleConfirmPaidHaircut = async (customer: Customer) => {
     const res = await dataService.confirmPaidHaircut(isDemo, customer, 'Haircut', 15);
+    let walletNote = '';
     if (!isDemo) {
-      void walletClient.syncCustomerPass(customer.cardToken);
+      const syncRes = await walletClient.syncCustomerPass(customer.cardToken);
+      if (syncRes.synced) {
+        walletNote = ' · Google Wallet updated!';
+      } else if (syncRes.error) {
+        walletNote = ` · Wallet sync error: ${syncRes.error}`;
+      }
     }
     await loadData();
     showToast(
       res.unlockedReward
-        ? `5/5 reached! Free Haircut unlocked for ${customer.fullName}.`
-        : `Paid haircut confirmed (+1 stamp) for ${customer.fullName}.`
+        ? `5/5 reached! Free Haircut unlocked for ${customer.fullName}${walletNote}`
+        : `Paid haircut confirmed (+1 stamp) for ${customer.fullName}${walletNote}`
     );
+  };
+
+  const handleSyncCustomerWallet = async (customer: Customer) => {
+    if (isDemo) {
+      showToast('Switch to Live Mode to sync Google Wallet cards.');
+      return;
+    }
+    const syncRes = await walletClient.syncCustomerPass(customer.cardToken);
+    if (syncRes.synced) {
+      showToast(`Google Wallet card updated for ${customer.fullName}!`);
+    } else if (syncRes.reason === 'not_saved_yet') {
+      showToast(`${customer.fullName} has not saved their card to Google Wallet yet.`);
+    } else {
+      showToast(syncRes.error || 'Could not sync Google Wallet card right now.');
+    }
   };
 
   const handleBatchConfirm = async () => {
@@ -305,20 +417,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleRedeemFreeHaircut = async (customer: Customer, reward?: Reward) => {
     await dataService.redeemFreeHaircut(isDemo, customer, reward);
+    let walletNote = '';
     if (!isDemo) {
-      void walletClient.syncCustomerPass(customer.cardToken);
+      const syncRes = await walletClient.syncCustomerPass(customer.cardToken);
+      if (syncRes.synced) {
+        walletNote = ' · Google Wallet updated!';
+      }
     }
     await loadData();
-    showToast(`Redeemed free haircut for ${customer.fullName} (0 stamps added).`);
+    showToast(`Redeemed free haircut for ${customer.fullName} (0 stamps added)${walletNote}`);
   };
 
   const handleVoidVisit = async (visit: Visit, customer: Customer, reason: string) => {
     await dataService.voidMistakenVisit(isDemo, visit, customer, reason);
+    let walletNote = '';
     if (!isDemo) {
-      void walletClient.syncCustomerPass(customer.cardToken);
+      const syncRes = await walletClient.syncCustomerPass(customer.cardToken);
+      if (syncRes.synced) {
+        walletNote = ' · Google Wallet updated!';
+      }
     }
     await loadData();
-    showToast(`Corrected mistaken visit for ${customer.fullName} (logged in Audit Log).`);
+    showToast(`Corrected mistaken visit for ${customer.fullName}${walletNote}`);
   };
 
   const handleUpdateApptStatus = async (
@@ -561,6 +681,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {isDemo && (
+              <button
+                type="button"
+                onClick={() => onToggleDemo(false)}
+                className="lg:hidden min-h-[38px] px-3 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs font-semibold whitespace-nowrap"
+              >
+                Go Live
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShopQrOpen(true)}
@@ -647,6 +776,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         {/* Workspace Body */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+          {loadError && (
+            <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-4 text-xs sm:text-sm text-rose-200 flex items-center justify-between gap-3">
+              <span>{loadError}</span>
+              <button
+                type="button"
+                onClick={loadData}
+                className="min-h-[36px] px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 font-semibold whitespace-nowrap"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {!bundle ? (
             <div className="py-20 text-center text-sm text-zinc-400">
               Loading Dish Barbershop dashboard...
@@ -1892,6 +2033,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             await loadData();
             showToast(`Profile updated for ${name}.`);
           }}
+          onSyncWallet={!isDemo ? handleSyncCustomerWallet : undefined}
         />
       )}
     </div>
