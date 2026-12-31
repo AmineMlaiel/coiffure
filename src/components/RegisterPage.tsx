@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeft, ArrowRight, CheckCircle2, Phone, Scissors, ShieldCheck, User } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Phone, Scissors, User } from 'lucide-react';
 import { dataService } from '../lib/dataService';
 import { Translations } from '../lib/i18n';
 import { walletClient } from '../lib/walletClient';
@@ -7,7 +7,6 @@ import { Customer, ShopSettings, VALIDATION } from '../types';
 import { BrandMark } from './BrandMark';
 
 interface RegisterPageProps {
-  isDemo: boolean;
   settings: ShopSettings;
   t: Translations;
   onRegistered: (customer: Customer) => void;
@@ -15,9 +14,7 @@ interface RegisterPageProps {
 }
 
 export const RegisterPage: React.FC<RegisterPageProps> = ({
-  isDemo,
   settings,
-  t,
   onRegistered,
   onBack,
 }) => {
@@ -33,19 +30,19 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     const trimmedPhone = phoneNumber.trim();
 
     if (trimmedName.length < VALIDATION.FULL_NAME_MIN) {
-      setError('Please enter your full name (at least 2 characters).');
+      setError('Please enter your full name / اكتب اسمك ولقبك.');
       return;
     }
     if (trimmedPhone.replace(/\D/g, '').length < 6) {
-      setError('Please enter a valid phone number so Dish Barbershop can confirm your appointments.');
+      setError('Please enter a valid phone number / اكتب رقم تليفون صحيح.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const customer = await dataService.registerCustomer(isDemo, trimmedName, trimmedPhone);
+      const customer = await dataService.registerCustomer(false, trimmedName, trimmedPhone);
       const isTopWindow = typeof window !== 'undefined' && window.self === window.top;
-      if (!isDemo && isTopWindow) {
+      if (isTopWindow) {
         const walletRes = await walletClient.createSaveLink(customer.cardToken);
         if (
           walletRes.configured &&
@@ -66,7 +63,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#0A0A0B] text-zinc-100 flex flex-col">
+    <div dir="ltr" className="min-h-screen bg-[#0A0A0B] text-zinc-100 flex flex-col">
       <header className="border-b border-zinc-800/80 px-5 sm:px-8 h-16 flex items-center justify-between">
         <button
           type="button"
@@ -74,36 +71,38 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
           className="min-h-[44px] inline-flex items-center gap-2 text-sm text-zinc-400 hover:text-zinc-100 transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>{settings.shopName}</span>
+          <span className="font-display tracking-wider">{settings.shopName}</span>
         </button>
-        <span className="text-xs text-zinc-400 font-mono">
-          {isDemo ? t.nav.demoMode : t.nav.liveMode}
-        </span>
       </header>
 
       <main className="flex-1 flex items-center justify-center p-5 sm:p-8">
-        <div className="max-w-lg w-full space-y-8">
+        <div className="max-w-lg w-full space-y-6">
+          {/* Big English Title + Arabic Subtitle Below */}
           <div className="space-y-3">
             <BrandMark shopName={settings.shopName} sinceYear={settings.sinceYear} />
-            <h1 className="font-display text-2xl sm:text-3xl text-zinc-100 tracking-wide pt-2">
-              {t.register.title}
-            </h1>
-            <p className="text-sm text-zinc-400 leading-relaxed">{t.register.subtitle}</p>
+            <div className="pt-2 space-y-1">
+              <h1 className="font-display text-3xl sm:text-4xl text-white tracking-wide leading-tight">
+                Create Your Digital Card
+              </h1>
+              <p dir="rtl" className="text-base text-[#DFC070] font-semibold text-start">
+                اعمل كارطتك الرقمية مجّاناً
+              </p>
+            </div>
+            <p className="text-sm text-zinc-400 leading-relaxed">
+              Collect 5 paid haircuts and get your 6th haircut free.
+            </p>
           </div>
 
           <form
             onSubmit={handleSubmit}
-            className="bg-[#121215] border border-zinc-800 rounded-2xl p-6 sm:p-8 space-y-5"
+            className="bg-[#121215] border border-zinc-800 rounded-3xl p-6 sm:p-8 space-y-5 shadow-2xl"
           >
-            {isDemo && (
-              <div className="text-xs text-[#DFC070] bg-[#C6A255]/10 border border-[#C6A255]/25 rounded-xl px-4 py-3">
-                Demo Mode is active. This card will be saved locally in your browser without affecting real shop records.
-              </div>
-            )}
-
             <div className="space-y-2">
-              <label htmlFor="reg-name" className="block text-sm font-medium text-zinc-200">
-                {t.register.nameLabel}
+              <label htmlFor="reg-name" className="flex items-baseline justify-between gap-2">
+                <span className="text-sm font-semibold text-zinc-100">Full Name</span>
+                <span dir="rtl" className="text-xs text-zinc-400">
+                  الاسم واللقب
+                </span>
               </label>
               <div className="relative">
                 <User className="w-4 h-4 text-zinc-500 absolute start-3.5 top-1/2 -translate-y-1/2" />
@@ -114,15 +113,18 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                   maxLength={VALIDATION.FULL_NAME_MAX}
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder={t.register.namePlaceholder}
-                  className="w-full min-h-[48px] ps-10 pe-4 rounded-xl bg-[#0A0A0B] border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#C6A255]"
+                  placeholder="e.g. Youssef Ben Ali"
+                  className="w-full min-h-[50px] ps-10 pe-4 rounded-xl bg-[#0A0A0B] border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#C6A255]"
                 />
               </div>
             </div>
 
             <div className="space-y-2">
-              <label htmlFor="reg-phone" className="block text-sm font-medium text-zinc-200">
-                {t.register.phoneLabel}
+              <label htmlFor="reg-phone" className="flex items-baseline justify-between gap-2">
+                <span className="text-sm font-semibold text-zinc-100">Phone Number</span>
+                <span dir="rtl" className="text-xs text-zinc-400">
+                  رقم التليفون
+                </span>
               </label>
               <div className="relative">
                 <Phone className="w-4 h-4 text-zinc-500 absolute start-3.5 top-1/2 -translate-y-1/2" />
@@ -133,14 +135,14 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                   maxLength={VALIDATION.PHONE_MAX}
                   value={phoneNumber}
                   onChange={(e) => setPhoneNumber(e.target.value)}
-                  placeholder={t.register.phonePlaceholder}
-                  className="w-full min-h-[48px] ps-10 pe-4 rounded-xl bg-[#0A0A0B] border border-zinc-800 text-sm text-zinc-100 font-mono placeholder:font-sans placeholder:text-zinc-500 focus:outline-none focus:border-[#C6A255]"
+                  placeholder="e.g. 50 123 456"
+                  className="w-full min-h-[50px] ps-10 pe-4 rounded-xl bg-[#0A0A0B] border border-zinc-800 text-sm text-zinc-100 font-mono placeholder:font-sans placeholder:text-zinc-500 focus:outline-none focus:border-[#C6A255]"
                 />
               </div>
             </div>
 
             {error && (
-              <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-xl px-3.5 py-2.5">
+              <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3.5 py-2.5">
                 {error}
               </p>
             )}
@@ -148,25 +150,22 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
             <button
               type="submit"
               disabled={submitting}
-              className="w-full min-h-[48px] rounded-xl bg-[#C6A255] text-zinc-950 font-semibold text-sm hover:bg-[#DFC070] disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-2"
+              className="w-full min-h-[60px] px-5 py-3 rounded-2xl bg-gradient-to-r from-[#C6A255] via-[#DFC070] to-[#C6A255] text-zinc-950 font-bold hover:brightness-105 disabled:opacity-60 transition-all flex items-center justify-between gap-3"
             >
-              <span>{submitting ? t.register.creating : t.register.createButton}</span>
-              <ArrowRight className="w-4 h-4" />
+              <div className="text-start">
+                <div className="text-base sm:text-lg leading-tight">
+                  {submitting ? 'Creating Your Card...' : 'Create My Card'}
+                </div>
+                <div dir="rtl" className="text-xs font-semibold text-zinc-900/80 text-start">
+                  {submitting ? 'جاري صنع كارطتك...' : 'اصنع كارطتي توّا'}
+                </div>
+              </div>
+              <ArrowRight className="w-5 h-5 shrink-0" />
             </button>
 
-            <div className="pt-2 border-t border-zinc-800/80 space-y-2 text-xs text-zinc-400">
-              <div className="flex items-start gap-2">
-                <Scissors className="w-3.5 h-3.5 text-[#C6A255] shrink-0 mt-0.5" />
-                <span>5 paid haircuts = 1 Free Haircut reward. Free haircuts do not add stamps.</span>
-              </div>
-              <div className="flex items-start gap-2">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#C6A255] shrink-0 mt-0.5" />
-                <span>{t.register.instantNote}</span>
-              </div>
-              <div className="flex items-start gap-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#C6A255] shrink-0 mt-0.5" />
-                <span>One private digital card link — no app store download needed.</span>
-              </div>
+            <div className="pt-3 border-t border-zinc-800/80 flex items-center gap-2.5 text-xs text-zinc-400">
+              <Scissors className="w-4 h-4 text-[#C6A255] shrink-0" />
+              <span>5 paid haircuts = 1 Free Haircut · No app download needed.</span>
             </div>
           </form>
         </div>

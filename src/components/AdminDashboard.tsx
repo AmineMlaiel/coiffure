@@ -7,24 +7,24 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
+  ChevronRight,
   ClipboardList,
   Clock,
   ExternalLink,
   Gift,
-  LayoutDashboard,
+  Lock,
   LogOut,
   MessageCircle,
   Phone,
   Plus,
   QrCode,
   RefreshCw,
-  RotateCcw,
   ScanLine,
-  Scissors,
   Search,
   Settings,
   ShieldAlert,
   SlidersHorizontal,
+  User,
   UserCheck,
   Users,
   X,
@@ -68,18 +68,25 @@ import { WeeklySchedulePanel } from './WeeklySchedulePanel';
 import { walletClient } from '../lib/walletClient';
 
 type AdminSection =
-  | 'overview'
+  | 'schedule'
+  | 'appointments'
+  | 'availability'
+  | 'plus'
   | 'customers'
   | 'rewards'
-  | 'appointments'
-  | 'schedule'
-  | 'availability'
   | 'inactive'
   | 'audit';
 
+interface LastScanFeedback {
+  cardToken: string;
+  fullName: string;
+  currentStamps: number;
+  availableFreeHaircuts: number;
+  unlockedReward: boolean;
+  walletNote: string;
+}
+
 interface AdminDashboardProps {
-  isDemo: boolean;
-  onToggleDemo: (demo: boolean) => void;
   authReady: boolean;
   authUser: FirebaseUser | null;
   t: Translations;
@@ -88,20 +95,45 @@ interface AdminDashboardProps {
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
-  isDemo,
-  onToggleDemo,
   authReady,
   authUser,
   t,
   onBackHome,
   onOpenCustomerCard,
 }) => {
-  const [section, setSection] = useState<AdminSection>('overview');
+  const isDemo = false;
+  const [section, setSection] = useState<AdminSection>('schedule');
   const [bundle, setBundle] = useState<AdminDashboardBundle | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [lastScanFeedback, setLastScanFeedback] = useState<LastScanFeedback | null>(null);
+
+  // Server-verified Barber Credentials session (kept in React memory only — never localStorage)
+  const [credStatus, setCredStatus] = useState<'loading' | 'configured' | 'needs_setup'>('loading');
+  const [barberSessionToken, setBarberSessionToken] = useState<string | null>(null);
+  const [barberUsername, setBarberUsername] = useState<string | null>(null);
+  const [loginAddress, setLoginAddress] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/admin/status')
+      .then((res) => res.json())
+      .then((data: { configured?: boolean }) => {
+        if (!active) return;
+        setCredStatus(data.configured ? 'configured' : 'needs_setup');
+      })
+      .catch(() => {
+        if (!active) return;
+        setCredStatus('configured');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Modals & Drawers
   const [shopQrOpen, setShopQrOpen] = useState(false);
@@ -137,7 +169,52 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [overrideExtraTime, setOverrideExtraTime] = useState('18:30');
   const [savingSettings, setSavingSettings] = useState(false);
 
-  const isAuthorizedAdmin = isDemo || isBootstrappedAdmin(authUser);
+  const isAuthorizedAdmin = Boolean(barberSessionToken) && isBootstrappedAdmin(authUser);
+
+  const handleBarberSignOut = async () => {
+    setBarberSessionToken(null);
+    setBarberUsername(null);
+    setLoginPassword('');
+    await signOutBarber();
+  };
+
+  const handleCredentialsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    const username = loginAddress.trim();
+    const password = loginPassword.trim();
+    if (!username || !password) {
+      setAuthError('Enter your barber address and password.');
+      return;
+    }
+    setLoginBusy(true);
+    try {
+      const endpoint = credStatus === 'needs_setup' ? '/api/admin/setup' : '/api/admin/login';
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        token?: string;
+        username?: string;
+        error?: string;
+      };
+      if (!resp.ok || !data.token) {
+        setAuthError(data.error || 'Invalid credentials.');
+        return;
+      }
+      setBarberSessionToken(data.token);
+      setBarberUsername(data.username || username);
+      setCredStatus('configured');
+      setLoginPassword('');
+    } catch {
+      setAuthError('Network error while checking credentials. Please try again.');
+    } finally {
+      setLoginBusy(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -333,8 +410,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
 
-    setSelectedCustomerToken(found.cardToken);
-
     const alreadyStampedToday = bundle.visits.some(
       (v) =>
         !v.voided &&
@@ -344,34 +419,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
 
     if (found.availableFreeHaircuts > 0) {
-      showToast(`${found.fullName} has a Free Haircut ready! Redeem or add a paid cut below.`);
+      setSelectedCustomerToken(found.cardToken);
+      showToast(`${found.fullName} has a Free Haircut ready! Redeem or add a paid cut.`);
       return;
     }
 
     if (alreadyStampedToday) {
+      setSelectedCustomerToken(found.cardToken);
       showToast(`${found.fullName} was already stamped today — confirm manually if this is a second cut.`);
       return;
     }
 
-    await handleConfirmPaidHaircut(found);
+    // Effortless instant +1 stamp: updates client card live + barber list without forcing extra taps
+    await handleConfirmPaidHaircut(found, true);
   };
 
-  const handleConfirmPaidHaircut = async (customer: Customer) => {
+  const handleConfirmPaidHaircut = async (customer: Customer, fromQrScan = false) => {
     const res = await dataService.confirmPaidHaircut(isDemo, customer, 'Haircut', 15);
     let walletNote = '';
     if (!isDemo) {
       const syncRes = await walletClient.syncCustomerPass(customer.cardToken);
       if (syncRes.synced) {
-        walletNote = ' · Google Wallet updated!';
+        walletNote = 'Google Wallet updated';
       } else if (syncRes.error) {
-        walletNote = ` · Wallet sync error: ${syncRes.error}`;
+        walletNote = `Wallet sync issue: ${syncRes.error}`;
       }
     }
     await loadData();
+    if (fromQrScan) {
+      const nextStamps = res.unlockedReward ? 0 : customer.currentStamps + 1;
+      const nextFree = customer.availableFreeHaircuts + (res.unlockedReward ? 1 : 0);
+      setLastScanFeedback({
+        cardToken: customer.cardToken,
+        fullName: customer.fullName,
+        currentStamps: nextStamps,
+        availableFreeHaircuts: nextFree,
+        unlockedReward: res.unlockedReward,
+        walletNote,
+      });
+    }
+    const suffix = walletNote ? ` · ${walletNote}` : '';
     showToast(
       res.unlockedReward
-        ? `5/5 reached! Free Haircut unlocked for ${customer.fullName}${walletNote}`
-        : `Paid haircut confirmed (+1 stamp) for ${customer.fullName}${walletNote}`
+        ? `5/5 reached! Free Haircut unlocked for ${customer.fullName}${suffix}`
+        : `+1 stamp added for ${customer.fullName}${suffix}`
     );
   };
 
@@ -462,11 +553,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [bundle, manDate]);
 
   // =========================================================================
-  // Auth Gate for Live Private Barber Dashboard
+  // Hidden Barber Login Gate (Step 1: Barber Credentials -> Step 2: Live DB)
   // =========================================================================
-  if (!isDemo && (!authReady || !isAuthorizedAdmin)) {
+  if (!barberSessionToken || !authReady || !isBootstrappedAdmin(authUser)) {
     return (
-      <div className="min-h-screen bg-[#0A0A0B] text-zinc-100 flex flex-col">
+      <div dir="ltr" className="min-h-screen bg-[#0A0A0B] text-zinc-100 flex flex-col">
         <header className="h-16 border-b border-zinc-800/80 px-6 flex items-center justify-between">
           <button
             type="button"
@@ -476,93 +567,140 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <ArrowLeft className="w-4 h-4" />
             <span>Dish Barbershop</span>
           </button>
-          <button
-            type="button"
-            onClick={() => onToggleDemo(true)}
-            className="min-h-[40px] px-3.5 rounded-xl bg-zinc-800 text-[#F4E3B2] text-xs font-medium hover:bg-zinc-700"
-          >
-            Try Demo Dashboard
-          </button>
         </header>
 
         <main className="flex-1 flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-[#121215] border border-zinc-800 rounded-2xl p-7 space-y-6">
+          <div className="max-w-md w-full bg-[#121215] border border-zinc-800 rounded-3xl p-7 space-y-6 shadow-2xl">
             <BrandMark />
-            <div className="space-y-2">
-              <h1 className="font-display text-2xl text-zinc-100">{t.admin.dashboardTitle}</h1>
-              <p className="text-sm text-zinc-400 leading-relaxed">
-                Sign in with your authorized Dish Barbershop Google account to manage customers, stamps, rewards, and appointments.
-              </p>
-            </div>
 
-            {authUser && !isAuthorizedAdmin && (
-              <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl p-4 text-xs text-rose-200 space-y-2">
-                <div className="flex items-center gap-2 font-semibold">
-                  <ShieldAlert className="w-4 h-4 shrink-0" />
-                  Unauthorized Account
+            {!barberSessionToken ? (
+              <>
+                <div className="space-y-1.5">
+                  <h1 className="font-display text-2xl text-zinc-100">
+                    {credStatus === 'needs_setup' ? 'Set Up Barber Login' : 'Barber Access'}
+                  </h1>
+                  <p className="text-sm text-zinc-400 leading-relaxed">
+                    {credStatus === 'needs_setup'
+                      ? 'First-time setup: enter your private barber address and password to lock admin access.'
+                      : 'Enter your private barber address and password to open the Dish Barbershop dashboard.'}
+                  </p>
                 </div>
-                <p>
-                  Signed in as <span className="font-mono">{authUser.email}</span>, which is not authorized for this barber dashboard (authorized owner:{' '}
-                  <span className="font-mono">{BOOTSTRAPPED_ADMIN_EMAIL}</span>).
-                </p>
+
+                <form onSubmit={handleCredentialsSubmit} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="barber-address" className="block text-xs font-medium text-zinc-300">
+                      Address / Username
+                    </label>
+                    <div className="relative">
+                      <User className="w-4 h-4 text-zinc-500 absolute start-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        id="barber-address"
+                        type="text"
+                        autoComplete="username"
+                        required
+                        value={loginAddress}
+                        onChange={(e) => setLoginAddress(e.target.value)}
+                        placeholder="Barber address"
+                        className="w-full min-h-[48px] ps-10 pe-4 rounded-xl bg-[#0A0A0B] border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#C6A255]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="barber-pass" className="block text-xs font-medium text-zinc-300">
+                      Password
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-zinc-500 absolute start-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        id="barber-pass"
+                        type="password"
+                        autoComplete={credStatus === 'needs_setup' ? 'new-password' : 'current-password'}
+                        required
+                        value={loginPassword}
+                        onChange={(e) => setLoginPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full min-h-[48px] ps-10 pe-4 rounded-xl bg-[#0A0A0B] border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[#C6A255]"
+                      />
+                    </div>
+                  </div>
+
+                  {authError && (
+                    <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl p-3">
+                      {authError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={loginBusy || credStatus === 'loading'}
+                    className="w-full min-h-[50px] rounded-xl bg-[#C6A255] text-zinc-950 font-bold text-sm hover:bg-[#DFC070] disabled:opacity-60 transition-colors"
+                  >
+                    {loginBusy
+                      ? 'Checking...'
+                      : credStatus === 'needs_setup'
+                      ? 'Save & Continue'
+                      : 'Sign In'}
+                  </button>
+                </form>
+              </>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  <h1 className="font-display text-2xl text-zinc-100">Connect Shop Database</h1>
+                  <p className="text-sm text-zinc-400 leading-relaxed">
+                    Welcome{barberUsername ? `, ${barberUsername}` : ''}. Connect your authorized Google owner account once on this device to sync live customer cards and appointments.
+                  </p>
+                </div>
+
+                {authUser && !isBootstrappedAdmin(authUser) && (
+                  <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl p-4 text-xs text-rose-200 space-y-2">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <ShieldAlert className="w-4 h-4 shrink-0" />
+                      Wrong Google Account
+                    </div>
+                    <p>
+                      Signed in as <span className="font-mono">{authUser.email}</span>. Please switch to{' '}
+                      <span className="font-mono">{BOOTSTRAPPED_ADMIN_EMAIL}</span>.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => signOutBarber()}
+                      className="underline text-rose-100 font-medium"
+                    >
+                      Switch Google account
+                    </button>
+                  </div>
+                )}
+
+                {authError && (
+                  <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl p-3">
+                    {authError}
+                  </div>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => signOutBarber()}
-                  className="underline text-rose-100 font-medium"
+                  onClick={async () => {
+                    setAuthError(null);
+                    try {
+                      await signInBarberWithGoogle();
+                    } catch (err) {
+                      setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+                    }
+                  }}
+                  className="w-full min-h-[50px] rounded-xl bg-[#C6A255] text-zinc-950 font-bold text-sm hover:bg-[#DFC070] transition-colors inline-flex items-center justify-center gap-2"
                 >
-                  Sign out and switch account
+                  <UserCheck className="w-4 h-4" />
+                  {t.admin.signInGoogle}
                 </button>
-              </div>
+              </>
             )}
-
-            {authError && (
-              <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl p-3">
-                {authError}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={async () => {
-                setAuthError(null);
-                try {
-                  await signInBarberWithGoogle();
-                } catch (err) {
-                  setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed.');
-                }
-              }}
-              className="w-full min-h-[48px] rounded-xl bg-[#C6A255] text-zinc-950 font-semibold text-sm hover:bg-[#DFC070] transition-colors inline-flex items-center justify-center gap-2"
-            >
-              <UserCheck className="w-4 h-4" />
-              {t.admin.signInGoogle}
-            </button>
-
-            <div className="pt-4 border-t border-zinc-800 flex items-center justify-between text-xs text-zinc-400">
-              <span>Want to explore with sample data first?</span>
-              <button
-                type="button"
-                onClick={() => onToggleDemo(true)}
-                className="text-[#DFC070] hover:underline font-medium"
-              >
-                Open Demo Mode
-              </button>
-            </div>
           </div>
         </main>
       </div>
     );
   }
-
-  const navItems: { key: AdminSection; label: string; icon: React.ComponentType<{ className?: string }>; count?: number }[] = [
-    { key: 'overview', label: t.admin.overview, icon: LayoutDashboard },
-    { key: 'customers', label: t.admin.customers, icon: Users, count: kpis.totalCustomers },
-    { key: 'appointments', label: t.admin.appointments, icon: Calendar, count: kpis.pendingAppointments || undefined },
-    { key: 'schedule', label: t.admin.weeklySchedule, icon: CalendarDays },
-    { key: 'rewards', label: t.admin.rewards, icon: Gift, count: kpis.availableRewards || undefined },
-    { key: 'inactive', label: t.admin.inactive, icon: Clock, count: kpis.inactiveCustomers || undefined },
-    { key: 'availability', label: t.admin.availability, icon: SlidersHorizontal },
-    { key: 'audit', label: t.admin.auditLog, icon: ClipboardList },
-  ];
 
   const filteredAppointments = (bundle?.appointments || []).filter((a) =>
     apptFilter === 'all' ? true : a.status === apptFilter
@@ -570,186 +708,225 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const pendingCorrections = (bundle?.correctionRequests || []).filter((r) => r.status === 'pending');
 
+  const isPlusSubSection =
+    section === 'customers' ||
+    section === 'rewards' ||
+    section === 'inactive' ||
+    section === 'audit';
+
+  const plusSubTitle: Partial<Record<AdminSection, string>> = {
+    customers: 'Customers & Stamps',
+    rewards: 'Free Haircut Rewards',
+    inactive: 'Inactive Clients (15+ Days)',
+    audit: 'Audit Log & Edit Requests',
+  };
+
+  const primaryButtons: {
+    key: 'schedule' | 'appointments' | 'availability' | 'plus';
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badgeCount?: number;
+    badgeWarn?: boolean;
+  }[] = [
+    { key: 'schedule', label: 'Schedule', icon: CalendarDays },
+    {
+      key: 'appointments',
+      label: 'Pending',
+      icon: CheckCircle2,
+      badgeCount: kpis.pendingAppointments > 0 ? kpis.pendingAppointments : undefined,
+      badgeWarn: true,
+    },
+    { key: 'availability', label: 'Availability', icon: SlidersHorizontal },
+    {
+      key: 'plus',
+      label: 'Plus',
+      icon: Plus,
+      badgeCount: pendingCorrections.length > 0 ? pendingCorrections.length : undefined,
+    },
+  ];
+
   return (
-    <div className="min-h-screen bg-[#0A0A0B] text-zinc-100 flex flex-col lg:flex-row">
-      {/* Desktop Sidebar Navigation */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 bg-[#0E0E11] border-e border-zinc-800/80 shrink-0 sticky top-0 h-screen">
-        <div className="p-5 border-b border-zinc-800/80">
-          <button type="button" onClick={onBackHome} className="text-start">
-            <BrandMark shopName={bundle?.settings.shopName} sinceYear={bundle?.settings.sinceYear} />
+    <div className="min-h-screen bg-[#0A0A0B] text-zinc-100 flex flex-col">
+      {/* Compact Top Bar */}
+      <header className="sticky top-0 z-30 h-14 bg-[#0A0A0B]/92 backdrop-blur-md border-b border-zinc-800/80">
+        <div className="max-w-5xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onBackHome}
+            className="min-h-[40px] inline-flex items-center gap-2 text-zinc-300 hover:text-white transition-colors min-w-0"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0 text-zinc-400" />
+            <span className="font-display text-sm sm:text-base tracking-wide text-zinc-100 truncate">
+              {bundle?.settings.shopName || 'DISH BARBERSHOP'}
+            </span>
           </button>
-        </div>
-
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = section === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setSection(item.key)}
-                className={`w-full min-h-[42px] px-3.5 rounded-xl text-sm font-medium flex items-center justify-between gap-2 transition-colors ${
-                  active
-                    ? 'bg-[#C6A255]/15 text-[#F4E3B2]'
-                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 truncate">
-                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#DFC070]' : 'text-zinc-500'}`} />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {item.count !== undefined && (
-                  <span className="font-mono text-xs tabular-nums text-zinc-400">{item.count}</span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="p-4 border-t border-zinc-800/80 space-y-2.5">
-          {isDemo ? (
-            <>
-              <div className="text-xs text-[#DFC070] font-medium">Demo Mode (Local Sandbox)</div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    dataService.resetDemo();
-                    loadData();
-                    showToast('Demo dataset reset to original 10 customers.');
-                  }}
-                  className="min-h-[38px] px-2.5 rounded-lg bg-zinc-800 text-zinc-200 text-xs hover:bg-zinc-700 inline-flex items-center justify-center gap-1"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Reset
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onToggleDemo(false)}
-                  className="min-h-[38px] px-2.5 rounded-lg bg-[#C6A255] text-zinc-950 font-semibold text-xs hover:bg-[#DFC070]"
-                >
-                  Go Live
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-zinc-200 truncate">
-                  {authUser?.displayName || 'Barber Admin'}
-                </div>
-                <div className="text-[11px] text-zinc-500 truncate font-mono">
-                  {authUser?.email}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => signOutBarber()}
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800"
-                title={t.admin.signOut}
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-        </div>
-      </aside>
-
-      {/* Main Content Workspace */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar */}
-        <header className="sticky top-0 z-30 h-16 bg-[#0A0A0B]/92 backdrop-blur-md border-b border-zinc-800/80 px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onBackHome}
-              className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white"
-              aria-label="Home"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-            <div className="truncate">
-              <span className="text-xs text-zinc-500 hidden sm:inline">Dish Barbershop / </span>
-              <span className="text-sm font-semibold text-zinc-100">
-                {navItems.find((n) => n.key === section)?.label}
-              </span>
-              {isDemo && (
-                <span className="ms-2 text-xs text-[#DFC070] font-mono">· Demo</span>
-              )}
-            </div>
-          </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {isDemo && (
-              <button
-                type="button"
-                onClick={() => onToggleDemo(false)}
-                className="lg:hidden min-h-[38px] px-3 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs font-semibold whitespace-nowrap"
-              >
-                Go Live
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setShopQrOpen(true)}
-              className="min-h-[40px] px-3 rounded-xl bg-[#16161A] border border-zinc-800 text-xs font-medium text-zinc-200 hover:border-zinc-600 inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <QrCode className="w-4 h-4 text-[#C6A255]" />
-              <span className="hidden sm:inline">{t.admin.shopQr}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setScannerOpen(true)}
-              className="min-h-[40px] px-3.5 rounded-xl bg-[#C6A255] text-zinc-950 font-semibold text-xs hover:bg-[#DFC070] inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <ScanLine className="w-4 h-4" />
-              <span>{t.admin.scanQr}</span>
-            </button>
             <button
               type="button"
               onClick={loadData}
               className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800/70"
               aria-label="Refresh"
+              title="Refresh"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
+            <button
+              type="button"
+              onClick={handleBarberSignOut}
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800/70"
+              aria-label={t.admin.signOut}
+              title={t.admin.signOut}
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
-        </header>
-
-        {/* Mobile Horizontal Section Nav */}
-        <div className="lg:hidden border-b border-zinc-800/80 px-4 py-2 overflow-x-auto flex gap-1.5 bg-[#0E0E11]">
-          {navItems.map((item) => {
-            const active = section === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setSection(item.key)}
-                className={`min-h-[38px] px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                  active ? 'bg-[#C6A255] text-zinc-950 font-semibold' : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                {item.label}
-                {item.count !== undefined ? ` (${item.count})` : ''}
-              </button>
-            );
-          })}
         </div>
+      </header>
 
-        {/* Toast feedback */}
-        {toast && (
-          <div className="fixed bottom-5 end-5 z-50 bg-[#18181D] border border-[#C6A255]/50 text-zinc-100 text-xs sm:text-sm px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2.5 max-w-sm">
-            <CheckCircle2 className="w-4 h-4 text-[#DFC070] shrink-0" />
-            <span>{toast}</span>
-          </div>
-        )}
+      {/* Toast feedback */}
+      {toast && (
+        <div className="fixed bottom-5 end-5 z-50 bg-[#18181D] border border-[#C6A255]/50 text-zinc-100 text-xs sm:text-sm px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2.5 max-w-sm">
+          <CheckCircle2 className="w-4 h-4 text-[#DFC070] shrink-0" />
+          <span>{toast}</span>
+        </div>
+      )}
 
-        {/* Optional Stamp Prompt after Marking an Appointment Completed (Never Automatic!) */}
+      {/* Main Centered Barber Workspace */}
+      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-6 space-y-5">
+        {/* 1. BIG TOP HERO BUTTON: SCAN CLIENT QR (+1 STAMP) */}
+        <section className="space-y-3">
+          <button
+            type="button"
+            onClick={() => setScannerOpen(true)}
+            className="w-full min-h-[76px] sm:min-h-[82px] px-5 sm:px-6 py-4 rounded-2xl bg-gradient-to-r from-[#C6A255] via-[#DFC070] to-[#C6A255] text-zinc-950 shadow-[0_12px_36px_rgba(198,162,85,0.22)] hover:brightness-105 active:scale-[0.99] transition-all flex items-center justify-between gap-4 text-start"
+          >
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="w-12 h-12 sm:w-13 sm:h-13 rounded-xl bg-zinc-950/90 text-[#F4E3B2] flex items-center justify-center shrink-0 shadow-inner">
+                <ScanLine className="w-6 h-6 sm:w-7 sm:h-7" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-display text-lg sm:text-xl font-semibold tracking-tight text-zinc-950 leading-tight">
+                  Scan Client QR · +1 Stamp
+                </div>
+                <div className="text-xs sm:text-sm text-zinc-900/80 mt-0.5 truncate">
+                  Instant stamp on client card &amp; barber list
+                </div>
+              </div>
+            </div>
+            <ChevronRight className="w-5 h-5 text-zinc-950/70 shrink-0" />
+          </button>
+
+          {/* Instant QR Stamp Confirmation Card */}
+          {lastScanFeedback && (
+            <div className="bg-[#15130E] border border-[#C6A255]/45 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[#C6A255]/15 text-[#F4E3B2] flex items-center justify-center shrink-0">
+                  <Check className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-zinc-100 truncate">
+                    {lastScanFeedback.fullName}{' '}
+                    <span className="text-[#DFC070] font-mono text-xs font-normal">
+                      {lastScanFeedback.unlockedReward
+                        ? '· 5/5 FREE CUT UNLOCKED!'
+                        : `· ${lastScanFeedback.currentStamps}/5 stamps`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-1">
+                    {[0, 1, 2, 3, 4].map((idx) => (
+                      <span
+                        key={idx}
+                        className={`w-2.5 h-2.5 rounded-full ${
+                          lastScanFeedback.unlockedReward || idx < lastScanFeedback.currentStamps
+                            ? 'bg-[#DFC070]'
+                            : 'bg-zinc-800'
+                        }`}
+                      />
+                    ))}
+                    {lastScanFeedback.walletNote && (
+                      <span className="ms-1.5 text-[11px] text-zinc-400 truncate">
+                        {lastScanFeedback.walletNote}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCustomerToken(lastScanFeedback.cardToken)}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-zinc-800 text-zinc-100 text-xs font-medium hover:bg-zinc-700 whitespace-nowrap"
+                >
+                  View Client
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLastScanFeedback(null)}
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white"
+                  aria-label="Dismiss"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* 2. FOUR PRIMARY NAVIGATION BUTTONS */}
+          <nav
+            aria-label="Barber dashboard navigation"
+            className="grid grid-cols-4 gap-2 sm:gap-3"
+          >
+            {primaryButtons.map((btn) => {
+              const Icon = btn.icon;
+              const isActive =
+                btn.key === 'plus' ? section === 'plus' || isPlusSubSection : section === btn.key;
+              return (
+                <button
+                  key={btn.key}
+                  type="button"
+                  onClick={() => {
+                    if (btn.key === 'appointments') {
+                      setApptFilter('pending');
+                    }
+                    setSection(btn.key);
+                  }}
+                  className={`relative min-h-[64px] sm:min-h-[60px] px-2 sm:px-4 py-2.5 rounded-2xl border transition-all flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2.5 ${
+                    isActive
+                      ? 'bg-[#1A1711] border-[#C6A255] text-[#F4E3B2] shadow-[0_0_0_1px_rgba(198,162,85,0.25)]'
+                      : 'bg-[#121215] border-zinc-800/90 text-zinc-400 hover:text-zinc-100 hover:border-zinc-700'
+                  }`}
+                >
+                  <Icon
+                    className={`w-4 h-4 sm:w-5 sm:h-5 shrink-0 ${
+                      isActive ? 'text-[#DFC070]' : 'text-zinc-400'
+                    }`}
+                  />
+                  <span className="text-[11px] sm:text-sm font-semibold whitespace-nowrap">
+                    {btn.label}
+                  </span>
+                  {btn.badgeCount !== undefined && (
+                    <span
+                      className={`absolute top-1.5 end-1.5 sm:static font-mono text-[10px] sm:text-xs font-bold tabular-nums px-1.5 py-0.5 rounded-md leading-none ${
+                        btn.badgeWarn
+                          ? 'bg-amber-500/25 text-amber-300'
+                          : 'bg-[#C6A255]/25 text-[#F4E3B2]'
+                      }`}
+                    >
+                      {btn.badgeCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </section>
+
+        {/* Optional Stamp Prompt after Marking an Appointment Completed */}
         {completedStampPrompt && bundle && (
-          <div className="mx-4 sm:mx-6 mt-5 bg-[#161410] border border-[#C6A255]/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="bg-[#161410] border border-[#C6A255]/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-xs sm:text-sm text-zinc-200">
-              Appointment for <strong>{completedStampPrompt.customerName}</strong> was marked completed. Appointments never auto-stamp — confirm loyalty action manually?
+              Appointment for <strong>{completedStampPrompt.customerName}</strong> was marked completed. Add +1 paid haircut stamp now?
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
@@ -761,7 +938,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 }}
                 className="min-h-[40px] px-3.5 rounded-xl bg-[#C6A255] text-zinc-950 font-semibold text-xs whitespace-nowrap"
               >
-                Confirm Paid Cut (+1)
+                Add +1 Stamp
               </button>
               <button
                 type="button"
@@ -774,233 +951,212 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-        {/* Workspace Body */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
-          {loadError && (
-            <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-4 text-xs sm:text-sm text-rose-200 flex items-center justify-between gap-3">
-              <span>{loadError}</span>
-              <button
-                type="button"
-                onClick={loadData}
-                className="min-h-[36px] px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 font-semibold whitespace-nowrap"
-              >
-                Retry
-              </button>
-            </div>
-          )}
-          {!bundle ? (
-            <div className="py-20 text-center text-sm text-zinc-400">
-              Loading Dish Barbershop dashboard...
-            </div>
-          ) : (
-            <>
-              {/* ======================= SECTION 1: OVERVIEW ======================= */}
-              {section === 'overview' && (
-                <div className="space-y-6">
-                  {/* 8-KPI Grid */}
-                  <section className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
-                    {[
-                      { label: 'Total Customers', value: kpis.totalCustomers, target: 'customers' as AdminSection },
-                      { label: "Today's Paid Cuts", value: kpis.todaysPaidHaircuts, target: 'customers' as AdminSection },
-                      { label: 'Free Rewards Ready', value: kpis.availableRewards, target: 'rewards' as AdminSection, accent: true },
-                      { label: "Today's Appointments", value: kpis.todaysAppointments, target: 'schedule' as AdminSection },
-                      { label: 'Pending Requests', value: kpis.pendingAppointments, target: 'appointments' as AdminSection, warn: kpis.pendingAppointments > 0 },
-                      { label: 'Confirmed Bookings', value: kpis.confirmedAppointments, target: 'appointments' as AdminSection },
-                      { label: 'Available Slots Today', value: kpis.availableSlotsToday, target: 'schedule' as AdminSection },
-                      { label: 'Inactive (15+ Days)', value: kpis.inactiveCustomers, target: 'inactive' as AdminSection },
-                    ].map((kpi) => (
-                      <button
-                        key={kpi.label}
-                        type="button"
-                        onClick={() => setSection(kpi.target)}
-                        className="bg-[#121215] border border-zinc-800/90 hover:border-zinc-700 rounded-2xl p-4 sm:p-5 text-start transition-colors"
-                      >
-                        <div className="text-xs text-zinc-400">{kpi.label}</div>
-                        <div
-                          className={`font-mono text-2xl sm:text-3xl font-semibold tabular-nums mt-2 ${
-                            kpi.accent
-                              ? 'text-[#F4E3B2]'
-                              : kpi.warn
-                              ? 'text-amber-400'
-                              : 'text-white'
-                          }`}
-                        >
-                          {kpi.value}
-                        </div>
-                      </button>
-                    ))}
-                  </section>
+        {loadError && (
+          <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-4 text-xs sm:text-sm text-rose-200 flex items-center justify-between gap-3">
+            <span>{loadError}</span>
+            <button
+              type="button"
+              onClick={loadData}
+              className="min-h-[36px] px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 font-semibold whitespace-nowrap"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
-                  {/* Two-column Action Workspace: Pending Requests + Customers Close to Free Cut */}
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                    <section className="lg:col-span-7 bg-[#121215] border border-zinc-800/90 rounded-2xl p-5 sm:p-6 space-y-4">
-                      <div className="flex items-center justify-between gap-3">
-                        <h2 className="font-display text-lg text-zinc-100">
-                          Pending Phone Confirmations
-                        </h2>
-                        <button
-                          type="button"
-                          onClick={() => setManualModalOpen(true)}
-                          className="min-h-[38px] px-3 rounded-xl bg-zinc-800 text-zinc-100 text-xs font-medium hover:bg-zinc-700 inline-flex items-center gap-1.5"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Manual Booking
-                        </button>
-                      </div>
+        {/* Back bar when viewing a sub-screen inside Plus */}
+        {isPlusSubSection && (
+          <div className="flex items-center justify-between gap-3 pb-1 border-b border-zinc-800/80">
+            <button
+              type="button"
+              onClick={() => setSection('plus')}
+              className="min-h-[40px] inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-[#DFC070] hover:text-[#F4E3B2]"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to Plus</span>
+            </button>
+            <span className="text-xs sm:text-sm font-semibold text-zinc-200">
+              {plusSubTitle[section]}
+            </span>
+          </div>
+        )}
 
-                      {bundle.appointments.filter((a) => a.status === 'pending').length === 0 ? (
-                        <p className="text-sm text-zinc-500 py-4">
-                          No pending appointment requests right now.
-                        </p>
-                      ) : (
-                        <ul className="divide-y divide-zinc-800/80">
-                          {bundle.appointments
-                            .filter((a) => a.status === 'pending')
-                            .map((appt) => (
-                              <li key={appt.appointmentId} className="py-4 first:pt-0 last:pb-0 space-y-3">
-                                <div className="flex items-start justify-between gap-3">
-                                  <div>
-                                    <div className="text-sm font-semibold text-zinc-100">
-                                      {appt.customerName}
-                                    </div>
-                                    <div className="text-xs text-zinc-400 font-mono tabular-nums mt-0.5">
-                                      {formatShortDate(appt.date)} · {appt.startTime}–{appt.endTime} ·{' '}
-                                      {appt.serviceName || 'Haircut'}
-                                    </div>
-                                    <div className="text-xs text-zinc-400 font-mono mt-0.5">
-                                      {appt.phoneNumber}
-                                    </div>
-                                  </div>
-                                  <span className="text-xs font-medium text-amber-400 shrink-0">
-                                    Pending
-                                  </span>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <a
-                                    href={`tel:${sanitizePhoneForTel(appt.phoneNumber)}`}
-                                    className="min-h-[38px] px-3 rounded-lg bg-zinc-800 text-zinc-100 text-xs font-medium hover:bg-zinc-700 inline-flex items-center gap-1.5"
-                                  >
-                                    <Phone className="w-3.5 h-3.5 text-[#C6A255]" />
-                                    {t.admin.callCustomer}
-                                  </a>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleUpdateApptStatus(appt, 'confirmed')}
-                                    className="min-h-[38px] px-3 rounded-lg bg-sky-600 text-white text-xs font-semibold hover:bg-sky-500 inline-flex items-center gap-1.5"
-                                  >
-                                    <Check className="w-3.5 h-3.5" />
-                                    {t.admin.confirmAppt}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleUpdateApptStatus(appt, 'rejected')}
-                                    className="min-h-[38px] px-3 rounded-lg bg-rose-600/20 border border-rose-500/30 text-rose-300 text-xs font-medium hover:bg-rose-600/30"
-                                  >
-                                    {t.admin.rejectAppt}
-                                  </button>
-                                </div>
-                              </li>
-                            ))}
-                        </ul>
-                      )}
-                    </section>
-
-                    <div className="lg:col-span-5 space-y-6">
-                      {/* Customers Close to Free Cut or Free Ready */}
-                      <section className="bg-[#121215] border border-zinc-800/90 rounded-2xl p-5 sm:p-6 space-y-4">
-                        <h2 className="font-display text-lg text-zinc-100">
-                          Loyalty Spotlight
-                        </h2>
-                        <ul className="divide-y divide-zinc-800/80">
-                          {bundle.customers
-                            .filter((c) => c.availableFreeHaircuts > 0 || c.currentStamps >= 4)
-                            .slice(0, 6)
-                            .map((c) => (
-                              <li key={c.cardToken} className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedCustomerToken(c.cardToken)}
-                                  className="text-start min-w-0"
-                                >
-                                  <div className="text-sm font-medium text-zinc-100 hover:text-[#F4E3B2] truncate">
-                                    {c.fullName}
-                                  </div>
-                                  <div className="text-xs text-zinc-400 font-mono tabular-nums">
-                                    {c.availableFreeHaircuts > 0
-                                      ? `${c.availableFreeHaircuts} Free Haircut Ready`
-                                      : `${c.currentStamps}/5 stamps (1 cut away)`}
-                                  </div>
-                                </button>
-                                {c.availableFreeHaircuts > 0 ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRedeemFreeHaircut(c)}
-                                    className="min-h-[36px] px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 whitespace-nowrap"
-                                  >
-                                    Redeem
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleConfirmPaidHaircut(c)}
-                                    className="min-h-[36px] px-3 rounded-lg bg-[#C6A255] text-zinc-950 text-xs font-semibold hover:bg-[#DFC070] whitespace-nowrap"
-                                  >
-                                    +1 Stamp
-                                  </button>
-                                )}
-                              </li>
-                            ))}
-                        </ul>
-                      </section>
-
-                      {/* Profile Correction Requests */}
-                      {pendingCorrections.length > 0 && (
-                        <section className="bg-[#121215] border border-zinc-800/90 rounded-2xl p-5 sm:p-6 space-y-3">
-                          <h3 className="font-display text-base text-zinc-100">
-                            Profile Correction Requests ({pendingCorrections.length})
-                          </h3>
-                          <ul className="divide-y divide-zinc-800/80 text-xs">
-                            {pendingCorrections.map((req) => (
-                              <li key={req.requestId} className="py-3 first:pt-0 last:pb-0 space-y-2">
-                                <div className="text-zinc-200 font-medium">
-                                  {req.currentName} → {req.requestedName}
-                                </div>
-                                <div className="text-zinc-400 font-mono">
-                                  Phone: {req.requestedPhone}
-                                  {req.note ? ` · "${req.note}"` : ''}
-                                </div>
-                                <div className="flex gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      await dataService.resolveCorrectionRequest(isDemo, req, true);
-                                      await loadData();
-                                      showToast('Customer profile updated.');
-                                    }}
-                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold"
-                                  >
-                                    Apply Change
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      await dataService.resolveCorrectionRequest(isDemo, req, false);
-                                      await loadData();
-                                    }}
-                                    className="px-3 py-1.5 rounded-lg bg-zinc-800 text-zinc-300"
-                                  >
-                                    Dismiss
-                                  </button>
-                                </div>
-                              </li>
-                            ))}
-                          </ul>
-                        </section>
-                      )}
+        {!bundle ? (
+          <div className="py-16 text-center text-sm text-zinc-400">
+            Loading Dish Barbershop dashboard...
+          </div>
+        ) : (
+          <>
+            {/* ======================= PLUS HUB (ALL EXTRA TOOLS) ======================= */}
+            {section === 'plus' && (
+              <div className="space-y-5">
+                {/* Compact Daily Numbers */}
+                <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                  <div className="bg-[#121215] border border-zinc-800/90 rounded-2xl p-3.5 sm:p-4">
+                    <div className="text-[11px] sm:text-xs text-zinc-400">Today&apos;s Cuts</div>
+                    <div className="font-mono text-xl sm:text-2xl font-semibold text-white tabular-nums mt-1">
+                      {kpis.todaysPaidHaircuts}
+                    </div>
+                  </div>
+                  <div className="bg-[#121215] border border-zinc-800/90 rounded-2xl p-3.5 sm:p-4">
+                    <div className="text-[11px] sm:text-xs text-zinc-400">Today&apos;s Appts</div>
+                    <div className="font-mono text-xl sm:text-2xl font-semibold text-white tabular-nums mt-1">
+                      {kpis.todaysAppointments}
+                    </div>
+                  </div>
+                  <div className="bg-[#121215] border border-zinc-800/90 rounded-2xl p-3.5 sm:p-4">
+                    <div className="text-[11px] sm:text-xs text-zinc-400">Open Slots</div>
+                    <div className="font-mono text-xl sm:text-2xl font-semibold text-[#F4E3B2] tabular-nums mt-1">
+                      {kpis.availableSlotsToday}
                     </div>
                   </div>
                 </div>
-              )}
+
+                {/* All Other Options Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setSection('customers')}
+                    className="bg-[#121215] border border-zinc-800/90 hover:border-[#C6A255]/60 rounded-2xl p-4 sm:p-5 text-start transition-colors flex items-center justify-between gap-4"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-[#C6A255]/12 text-[#DFC070] flex items-center justify-center shrink-0">
+                        <Users className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-zinc-100">Customers &amp; Stamps</div>
+                        <div className="text-xs text-zinc-400 mt-0.5 truncate">
+                          {kpis.totalCustomers} registered clients · search &amp; batch stamp
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSection('rewards')}
+                    className="bg-[#121215] border border-zinc-800/90 hover:border-[#C6A255]/60 rounded-2xl p-4 sm:p-5 text-start transition-colors flex items-center justify-between gap-4"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-emerald-500/12 text-emerald-400 flex items-center justify-center shrink-0">
+                        <Gift className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-zinc-100">Free Haircut Rewards</div>
+                        <div className="text-xs text-zinc-400 mt-0.5 truncate">
+                          {kpis.availableRewards} ready to redeem · reward history
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setManualModalOpen(true)}
+                    className="bg-[#121215] border border-zinc-800/90 hover:border-[#C6A255]/60 rounded-2xl p-4 sm:p-5 text-start transition-colors flex items-center justify-between gap-4"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-sky-500/12 text-sky-400 flex items-center justify-center shrink-0">
+                        <Calendar className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-zinc-100">Manual Booking</div>
+                        <div className="text-xs text-zinc-400 mt-0.5 truncate">
+                          Add a walk-in or phone appointment to your calendar
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShopQrOpen(true)}
+                    className="bg-[#121215] border border-zinc-800/90 hover:border-[#C6A255]/60 rounded-2xl p-4 sm:p-5 text-start transition-colors flex items-center justify-between gap-4"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-[#C6A255]/12 text-[#DFC070] flex items-center justify-center shrink-0">
+                        <QrCode className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-zinc-100">Shop Registration QR</div>
+                        <div className="text-xs text-zinc-400 mt-0.5 truncate">
+                          Counter QR for new clients to get their card
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSection('inactive')}
+                    className="bg-[#121215] border border-zinc-800/90 hover:border-[#C6A255]/60 rounded-2xl p-4 sm:p-5 text-start transition-colors flex items-center justify-between gap-4"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-amber-500/12 text-amber-400 flex items-center justify-center shrink-0">
+                        <Clock className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-zinc-100">Inactive Clients (15+ Days)</div>
+                        <div className="text-xs text-zinc-400 mt-0.5 truncate">
+                          {kpis.inactiveCustomers} clients to follow up via Call or WhatsApp
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSection('audit')}
+                    className="bg-[#121215] border border-zinc-800/90 hover:border-[#C6A255]/60 rounded-2xl p-4 sm:p-5 text-start transition-colors flex items-center justify-between gap-4"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-zinc-800 text-zinc-300 flex items-center justify-center shrink-0">
+                        <ClipboardList className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-zinc-100">
+                          Audit Log &amp; Edit Requests
+                          {pendingCorrections.length > 0 && (
+                            <span className="ms-2 font-mono text-xs text-amber-400">
+                              ({pendingCorrections.length})
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-zinc-400 mt-0.5 truncate">
+                          Full activity history &amp; client profile requests
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+                  </button>
+                </div>
+
+                {/* Signed-in Barber Account */}
+                <section className="bg-[#121215] border border-zinc-800/90 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-zinc-100 truncate">
+                      {barberUsername || authUser?.displayName || 'Barber Admin'}
+                    </div>
+                    <div className="text-xs text-zinc-400 font-mono truncate">
+                      {authUser?.email}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleBarberSignOut}
+                    className="min-h-[40px] px-4 rounded-xl bg-zinc-800 text-zinc-200 text-xs font-medium hover:bg-zinc-700 inline-flex items-center justify-center gap-1.5 shrink-0"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    {t.admin.signOut}
+                  </button>
+                </section>
+              </div>
+            )}
 
               {/* ======================= SECTION 2: CUSTOMERS & STAMPS ======================= */}
               {section === 'customers' && (
@@ -1808,40 +1964,85 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </section>
               )}
 
-              {/* ======================= SECTION 8: IMMUTABLE AUDIT LOG ======================= */}
+              {/* ======================= SECTION 8: IMMUTABLE AUDIT LOG & EDIT REQUESTS ======================= */}
               {section === 'audit' && (
-                <section className="bg-[#121215] border border-zinc-800 rounded-2xl p-5 sm:p-6 space-y-4">
-                  <div>
-                    <h2 className="font-display text-lg text-zinc-100">Administrative Audit Log</h2>
-                    <p className="text-xs text-zinc-400 mt-1">
-                      Append-only record of stamp confirmations, mistake corrections, reward redemptions, and appointment actions.
-                    </p>
-                  </div>
-                  {bundle.auditLogs.length === 0 ? (
-                    <p className="text-sm text-zinc-500">No audit entries recorded yet.</p>
-                  ) : (
-                    <ul className="divide-y divide-zinc-800/80 text-xs">
-                      {bundle.auditLogs.map((log) => (
-                        <li key={log.logId} className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div className="space-y-0.5">
-                            <div className="text-sm text-zinc-100">{log.summary}</div>
-                            <div className="text-zinc-500 font-mono">
-                              {log.action} · {log.actorEmail} · Target: {log.targetId}
+                <div className="space-y-5">
+                  {pendingCorrections.length > 0 && (
+                    <section className="bg-[#121215] border border-amber-500/35 rounded-2xl p-5 sm:p-6 space-y-3">
+                      <h3 className="font-display text-base text-zinc-100">
+                        Profile Correction Requests ({pendingCorrections.length})
+                      </h3>
+                      <ul className="divide-y divide-zinc-800/80 text-xs">
+                        {pendingCorrections.map((req) => (
+                          <li key={req.requestId} className="py-3 first:pt-0 last:pb-0 space-y-2">
+                            <div className="text-zinc-200 font-medium">
+                              {req.currentName} → {req.requestedName}
                             </div>
-                          </div>
-                          <span className="font-mono text-zinc-500 tabular-nums shrink-0">
-                            {formatNumericDate(log.createdAt)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+                            <div className="text-zinc-400 font-mono">
+                              Phone: {req.requestedPhone}
+                              {req.note ? ` · "${req.note}"` : ''}
+                            </div>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await dataService.resolveCorrectionRequest(isDemo, req, true);
+                                  await loadData();
+                                  showToast('Customer profile updated.');
+                                }}
+                                className="min-h-[36px] px-3.5 rounded-lg bg-emerald-600 text-white font-semibold"
+                              >
+                                Apply Change
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await dataService.resolveCorrectionRequest(isDemo, req, false);
+                                  await loadData();
+                                }}
+                                className="min-h-[36px] px-3.5 rounded-lg bg-zinc-800 text-zinc-300"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
                   )}
-                </section>
+
+                  <section className="bg-[#121215] border border-zinc-800 rounded-2xl p-5 sm:p-6 space-y-4">
+                    <div>
+                      <h2 className="font-display text-lg text-zinc-100">Administrative Audit Log</h2>
+                      <p className="text-xs text-zinc-400 mt-1">
+                        Append-only record of stamp confirmations, mistake corrections, reward redemptions, and appointment actions.
+                      </p>
+                    </div>
+                    {bundle.auditLogs.length === 0 ? (
+                      <p className="text-sm text-zinc-500">No audit entries recorded yet.</p>
+                    ) : (
+                      <ul className="divide-y divide-zinc-800/80 text-xs">
+                        {bundle.auditLogs.map((log) => (
+                          <li key={log.logId} className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <div className="text-sm text-zinc-100">{log.summary}</div>
+                              <div className="text-zinc-500 font-mono">
+                                {log.action} · {log.actorEmail} · Target: {log.targetId}
+                              </div>
+                            </div>
+                            <span className="font-mono text-zinc-500 tabular-nums shrink-0">
+                              {formatNumericDate(log.createdAt)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                </div>
               )}
-            </>
-          )}
-        </main>
-      </div>
+          </>
+        )}
+      </main>
 
       {/* Standalone Manual Appointment Modal */}
       {manualModalOpen && bundle && (

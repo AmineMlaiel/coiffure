@@ -193,12 +193,12 @@ export const VALIDATION = {
 } as const;
 
 export const DISH_DEFAULT_SERVICES: ServiceItem[] = [
-  { id: 'haircut', name: 'Haircut', nameFr: 'Coupe Cheveux', nameAr: 'حلاقة', priceLabel: '15 DT', priceTnd: 15, durationMin: 30 },
-  { id: 'beard_brushing', name: 'Beard + Brushing', nameFr: 'Barbe + Brushing', nameAr: 'لحية + Brushing', priceLabel: '10 DT', priceTnd: 10, durationMin: 20 },
-  { id: 'full_pack', name: 'Hair + Beard + Brushing', nameFr: 'Cheveux + Barbe + Brushing', nameAr: 'شعر + لحية + Brushing', priceLabel: '20 / 25 DT', priceTnd: 25, durationMin: 45 },
-  { id: 'beard', name: 'Beard Trim', nameFr: 'Barbe', nameAr: 'لحية', priceLabel: '5 DT', priceTnd: 5, durationMin: 15 },
-  { id: 'brushing', name: 'Brushing', nameFr: 'Brushing', nameAr: 'Brushing', priceLabel: '5 / 10 DT', priceTnd: 10, durationMin: 15 },
-  { id: 'soin', name: 'Facial Care (Soin)', nameFr: 'Soin Visage', nameAr: 'Soin عناية بالبشرة', priceLabel: '50 DT', priceTnd: 50, durationMin: 45 },
+  { id: 'haircut', name: 'Haircut', nameFr: 'Coupe Cheveux', nameAr: 'تحجيمة شعر', priceLabel: '15 DT', priceTnd: 15, durationMin: 30 },
+  { id: 'beard_brushing', name: 'Beard + Brushing', nameFr: 'Barbe + Brushing', nameAr: 'لحية + بروشينغ', priceLabel: '10 DT', priceTnd: 10, durationMin: 20 },
+  { id: 'full_pack', name: 'Hair + Beard + Brushing', nameFr: 'Cheveux + Barbe + Brushing', nameAr: 'شعر + لحية + بروشينغ', priceLabel: '20 / 25 DT', priceTnd: 25, durationMin: 45 },
+  { id: 'beard', name: 'Beard Trim', nameFr: 'Barbe', nameAr: 'تحديد لحية', priceLabel: '5 DT', priceTnd: 5, durationMin: 15 },
+  { id: 'brushing', name: 'Brushing', nameFr: 'Brushing', nameAr: 'بروشينغ', priceLabel: '5 / 10 DT', priceTnd: 10, durationMin: 15 },
+  { id: 'soin', name: 'Facial Care (Soin)', nameFr: 'Soin Visage', nameAr: 'سوان وجه (Soin)', priceLabel: '50 DT', priceTnd: 50, durationMin: 45 },
   { id: 'keratin', name: 'Keratin / Protein', nameFr: 'Kératine / Protéine', nameAr: 'كيراتين / بروتين', priceLabel: 'From 70 DT', priceTnd: 70, durationMin: 60 },
 ];
 

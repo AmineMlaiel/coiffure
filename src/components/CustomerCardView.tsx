@@ -7,6 +7,7 @@ import {
   Check,
   Clock,
   Gift,
+  PhoneCall,
   QrCode,
   RotateCw,
   Scissors,
@@ -18,17 +19,63 @@ import { Translations } from '../lib/i18n';
 import {
   formatShortDate,
   generateSlotsForDate,
+  getDayKeyForDate,
   getTunisToday,
   getUpcomingDates,
 } from '../lib/schedule';
 import {
   AppointmentStatus,
   DISH_DEFAULT_SERVICES,
+  DayKey,
   LanguageCode,
   SlotLock,
   VALIDATION,
 } from '../types';
 import { BrandMark } from './BrandMark';
+
+const TUNISIAN_DAY_LABELS: Record<DayKey, string> = {
+  monday: 'الإثنين',
+  tuesday: 'الثلاثاء',
+  wednesday: 'الأربعاء',
+  thursday: 'الخميس',
+  friday: 'الجمعة',
+  saturday: 'السبت',
+  sunday: 'الأحد',
+};
+
+const TUNISIAN_MONTHS = [
+  'جانفي',
+  'فيفري',
+  'مارس',
+  'أفريل',
+  'ماي',
+  'جوان',
+  'جويلية',
+  'أوت',
+  'سبتمبر',
+  'أكتوبر',
+  'نوفمبر',
+  'ديسمبر',
+];
+
+function formatTunisianDateParts(dateStr: string) {
+  const [, mStr, dStr] = dateStr.split('-');
+  const dayKey = getDayKeyForDate(dateStr);
+  const monthIdx = Math.max(0, Math.min(11, Number(mStr) - 1));
+  return {
+    weekday: TUNISIAN_DAY_LABELS[dayKey],
+    dayNum: dStr,
+    month: TUNISIAN_MONTHS[monthIdx],
+  };
+}
+
+interface BookingPopupState {
+  customerName: string;
+  date: string;
+  time: string;
+  serviceName: string;
+  countdown: number;
+}
 
 interface CustomerCardViewProps {
   cardToken: string;
@@ -68,12 +115,13 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
   // Appointment Booking State
   const upcomingDates = useMemo(() => getUpcomingDates(14), []);
   const [selectedDate, setSelectedDate] = useState<string>(upcomingDates[0]);
-  const [selectedService, setSelectedService] = useState<string>(DISH_DEFAULT_SERVICES[0].name);
+  const [selectedService, setSelectedService] = useState<string>(DISH_DEFAULT_SERVICES[0].nameAr);
   const [selectedTime, setSelectedTime] = useState<string | null>(null);
   const [dateLocks, setDateLocks] = useState<SlotLock[]>([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [bookingBusy, setBookingBusy] = useState(false);
-  const [bookingFeedback, setBookingFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [bookingError, setBookingError] = useState<string | null>(null);
+  const [bookingPopup, setBookingPopup] = useState<BookingPopupState | null>(null);
 
   const loadBundle = useCallback(async () => {
     const cacheKey = `dish_offline_card_${isDemo ? 'demo' : 'live'}_${cardToken}`;
@@ -218,27 +266,61 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
     [slotsForSelectedDate]
   );
 
+  const returnToCardView = useCallback(() => {
+    setBookingPopup(null);
+    setBookingOpen(false);
+    setIsFlipped(false);
+    if (typeof window !== 'undefined') {
+      const cleanPath = `/card/${cardToken}${isDemo ? '?demo=1' : ''}`;
+      if (window.location.pathname + window.location.search !== cleanPath) {
+        window.history.replaceState({}, '', cleanPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [cardToken, isDemo]);
+
+  // Countdown auto-redirect back to the customer's own digital card after booking
+  useEffect(() => {
+    if (!bookingPopup) return;
+    if (bookingPopup.countdown <= 0) {
+      returnToCardView();
+      return;
+    }
+    const timer = setTimeout(() => {
+      setBookingPopup((prev) => (prev ? { ...prev, countdown: prev.countdown - 1 } : null));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [bookingPopup, returnToCardView]);
+
   const handleSubmitBooking = async () => {
     if (!bundle || !selectedTime) return;
     setBookingBusy(true);
-    setBookingFeedback(null);
+    setBookingError(null);
+    const bookedDate = selectedDate;
+    const bookedTime = selectedTime;
+    const bookedService = selectedService;
     try {
       await dataService.bookCustomerAppointment(
         isDemo,
         bundle.customer,
-        selectedDate,
-        selectedTime,
+        bookedDate,
+        bookedTime,
         bundle.availability.appointmentDuration || 30,
-        selectedService
+        bookedService
       );
       setSelectedTime(null);
-      setBookingFeedback({ type: 'ok', text: t.booking.slotReservedSuccess });
       await Promise.all([loadBundle(), loadLocksForSelectedDate()]);
-    } catch (err) {
-      setBookingFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to book this slot.',
+      setBookingPopup({
+        customerName: bundle.customer.fullName,
+        date: bookedDate,
+        time: bookedTime,
+        serviceName: bookedService,
+        countdown: 5,
       });
+    } catch (err) {
+      setBookingError(
+        err instanceof Error ? err.message : 'ما نجمناش نسجّلو الوقت هذا، جرّب وقت آخر.'
+      );
       await loadLocksForSelectedDate();
     } finally {
       setBookingBusy(false);
@@ -554,64 +636,83 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
             <button
               type="button"
               onClick={() => setBookingOpen(true)}
-              className="lg:hidden w-full min-h-[50px] rounded-2xl bg-[#C6A255] text-zinc-950 font-semibold text-sm hover:bg-[#DFC070] transition-colors inline-flex items-center justify-center gap-2 shadow-lg"
+              className="lg:hidden w-full min-h-[52px] rounded-2xl bg-[#C6A255] text-zinc-950 font-bold text-base hover:bg-[#DFC070] transition-colors inline-flex items-center justify-center gap-2 shadow-lg"
             >
               <Calendar className="w-4 h-4" />
-              <span>{t.card.bookAppointment}</span>
+              <span>احجز موعدك</span>
             </button>
           </div>
 
-          {/* RIGHT COLUMN (Always visible on Desktop, toggled on Mobile via Book Appointment): CLEAN APPOINTMENT BOOKING */}
+          {/* RIGHT COLUMN: TUNISIAN ARABIC + TLSCONTACT-STYLE APPOINTMENT BOOKING */}
           <div className={`lg:col-span-7 space-y-5 ${bookingOpen ? 'block' : 'hidden lg:block'}`}>
             {bookingOpen && (
               <button
                 type="button"
-                onClick={() => setBookingOpen(false)}
+                onClick={returnToCardView}
                 className="lg:hidden min-h-[42px] inline-flex items-center gap-2 text-sm text-[#DFC070] font-medium"
               >
                 <ArrowLeft className="w-4 h-4" />
-                <span>Back to My Card</span>
+                <span>ارجع لكارطتك</span>
               </button>
             )}
 
-            <section className="bg-[#121215] border border-zinc-800/90 rounded-3xl p-5 sm:p-7 space-y-5">
+            <section
+              dir="rtl"
+              className="bg-[#121215] border border-zinc-800/90 rounded-3xl p-5 sm:p-7 space-y-6"
+            >
               <div>
-                <h2 className="font-display text-lg sm:text-xl text-zinc-100 tracking-wide">
-                  {t.booking.title}
+                <h2 className="text-xl sm:text-2xl font-bold text-zinc-100">
+                  احجز موعدك
                 </h2>
-                <p className="text-xs sm:text-sm text-zinc-400 mt-1">{t.booking.subtitle}</p>
+                <p className="text-xs sm:text-sm text-zinc-400 mt-1">
+                  اختار النهار، الخدمة، والوقت الفارغ بالأخضر. الحجّام يكلّمك يأكّد معاك.
+                </p>
               </div>
 
-              {/* Date Picker */}
+              {/* 1. Date Picker (Tunisian Arabic Days) */}
               <div className="space-y-2.5">
-                <div className="text-xs font-medium text-zinc-300">{t.booking.selectDate}</div>
+                <div className="text-xs sm:text-sm font-semibold text-zinc-200">
+                  1. اختار النهار
+                </div>
                 <div className="flex gap-2 overflow-x-auto pb-2 -mx-1 px-1">
-                  {upcomingDates.map((d) => {
+                  {upcomingDates.map((d, idx) => {
                     const active = selectedDate === d;
-                    const label = formatShortDate(d);
-                    const [weekday, dayNum, month] = label.split(' ');
+                    const parts = formatTunisianDateParts(d);
+                    const daySlots = generateSlotsForDate(d, bundle.availability);
+                    const isClosedDay = daySlots.length === 0;
+                    const topLabel = idx === 0 ? 'اليوم' : idx === 1 ? 'غدوة' : parts.weekday;
                     return (
                       <button
                         key={d}
                         type="button"
                         onClick={() => {
                           setSelectedDate(d);
-                          setBookingFeedback(null);
+                          setBookingError(null);
                         }}
-                        className={`min-w-[68px] min-h-[64px] rounded-xl px-2.5 py-2 flex flex-col items-center justify-center transition-colors shrink-0 border ${
+                        className={`min-w-[74px] min-h-[70px] rounded-xl px-2.5 py-2 flex flex-col items-center justify-center transition-all shrink-0 border ${
                           active
-                            ? 'bg-[#C6A255] text-zinc-950 border-[#C6A255] font-semibold'
-                            : 'bg-[#0A0A0B] text-zinc-300 border-zinc-800 hover:border-zinc-600'
+                            ? 'bg-emerald-500 text-zinc-950 border-emerald-400 font-bold shadow-[0_0_18px_rgba(16,185,129,0.3)]'
+                            : isClosedDay
+                            ? 'bg-[#0C0C0F] text-zinc-600 border-zinc-800/70'
+                            : 'bg-[#0A0A0B] text-zinc-200 border-zinc-800 hover:border-emerald-500/60'
                         }`}
                       >
-                        <span className={`text-[11px] ${active ? 'text-zinc-900' : 'text-zinc-500'}`}>
-                          {weekday}
+                        <span
+                          className={`text-[11px] font-medium ${
+                            active ? 'text-zinc-950' : isClosedDay ? 'text-zinc-600' : 'text-zinc-400'
+                          }`}
+                        >
+                          {topLabel}
                         </span>
-                        <span className="font-mono text-base font-bold tabular-nums leading-tight">
-                          {dayNum}
+                        <span className="font-mono text-base font-bold tabular-nums leading-tight mt-0.5">
+                          {parts.dayNum}
                         </span>
-                        <span className={`text-[10px] ${active ? 'text-zinc-900' : 'text-zinc-500'}`}>
-                          {month}
+                        <span
+                          className={`text-[10px] ${
+                            active ? 'text-zinc-900' : isClosedDay ? 'text-zinc-600' : 'text-zinc-500'
+                          }`}
+                        >
+                          {isClosedDay ? 'مسكّر' : parts.month}
                         </span>
                       </button>
                     );
@@ -619,26 +720,30 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
                 </div>
               </div>
 
-              {/* Service Selector */}
+              {/* 2. Tunisian Arabic Service Selector */}
               <div className="space-y-2.5">
-                <div className="text-xs font-medium text-zinc-300">{t.booking.selectService}</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="text-xs sm:text-sm font-semibold text-zinc-200">
+                  2. اختار الخدمة
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {DISH_DEFAULT_SERVICES.slice(0, 6).map((svc) => {
-                    const svcLabel = lang === 'fr' ? svc.nameFr : lang === 'ar' ? svc.nameAr : svc.name;
-                    const active = selectedService === svc.name;
+                    const active = selectedService === svc.nameAr;
                     return (
                       <button
                         key={svc.id}
                         type="button"
-                        onClick={() => setSelectedService(svc.name)}
-                        className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-start flex items-center justify-between gap-2 transition-colors ${
+                        onClick={() => setSelectedService(svc.nameAr)}
+                        className={`min-h-[48px] px-4 py-2.5 rounded-xl border text-start flex items-center justify-between gap-2 transition-all ${
                           active
-                            ? 'bg-[#C6A255]/15 border-[#C6A255] text-[#F4E3B2]'
-                            : 'bg-[#0A0A0B] border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                            ? 'bg-[#C6A255]/18 border-[#C6A255] text-[#F4E3B2] shadow-[0_0_0_1px_rgba(198,162,85,0.25)]'
+                            : 'bg-[#0A0A0B] border-zinc-800 text-zinc-200 hover:border-zinc-700'
                         }`}
                       >
-                        <span className="text-xs font-medium truncate">{svcLabel}</span>
-                        <span className="font-mono text-xs tabular-nums text-[#DFC070] shrink-0">
+                        <span className="text-sm font-semibold truncate">{svc.nameAr}</span>
+                        <span
+                          dir="ltr"
+                          className="font-mono text-xs font-semibold tabular-nums text-[#DFC070] shrink-0"
+                        >
                           {svc.priceLabel}
                         </span>
                       </button>
@@ -647,33 +752,57 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
                 </div>
               </div>
 
-              {/* Time Slots */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-zinc-300">{t.booking.selectTime}</span>
-                  <span className="text-xs text-zinc-500 font-mono tabular-nums">
-                    {availableSlotsCount} open · {bundle.availability.appointmentDuration} min
+              {/* 3. TLScontact-Style Time Slots Grid */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-semibold text-zinc-200">
+                    3. اختار الوقت
+                  </span>
+                  <span className="text-xs font-semibold text-emerald-400">
+                    {availableSlotsCount} أوقات متاحة
+                  </span>
+                </div>
+
+                {/* TLScontact Color Legend */}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] sm:text-xs text-zinc-300 bg-[#0A0A0B] border border-zinc-800/90 rounded-xl px-3.5 py-2.5">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded bg-emerald-500/30 border border-emerald-400 inline-block" />
+                    <span>متاح</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded bg-emerald-500 border border-white inline-block" />
+                    <span>اختيارك</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded bg-rose-900/80 border border-rose-500/60 inline-block" />
+                    <span>محجوز</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-3 rounded bg-zinc-800 border border-zinc-700 inline-block" />
+                    <span>فات وقتو</span>
                   </span>
                 </div>
 
                 {loadingSlots ? (
-                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
                     {Array.from({ length: 8 }).map((_, i) => (
-                      <div key={i} className="h-11 rounded-xl bg-zinc-800/40 animate-pulse" />
+                      <div key={i} className="h-12 rounded-xl bg-zinc-800/40 animate-pulse" />
                     ))}
                   </div>
                 ) : slotsForSelectedDate.length === 0 ? (
-                  <p className="text-sm text-zinc-400 bg-[#0A0A0B] border border-zinc-800 rounded-xl p-4">
-                    {t.booking.closedDay}
+                  <p className="text-sm text-zinc-400 bg-[#0A0A0B] border border-zinc-800 rounded-xl p-4 text-center">
+                    المحل مسكّر النهار هذا، اختار نهار آخر.
                   </p>
                 ) : availableSlotsCount === 0 ? (
-                  <p className="text-sm text-zinc-400 bg-[#0A0A0B] border border-zinc-800 rounded-xl p-4">
-                    {t.booking.noSlotsDay}
+                  <p className="text-sm text-rose-300 bg-rose-950/25 border border-rose-500/30 rounded-xl p-4 text-center">
+                    الأوقات الكل محجوزة النهار هذا، اختار نهار آخر.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  <div dir="ltr" className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
                     {slotsForSelectedDate.map((slot) => {
-                      const disabled = slot.isPast || slot.isTaken;
+                      const isTaken = slot.isTaken;
+                      const isPast = slot.isPast && !isTaken;
+                      const disabled = isTaken || isPast;
                       const isSelected = selectedTime === slot.startTime;
                       return (
                         <button
@@ -681,15 +810,17 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
                           type="button"
                           disabled={disabled}
                           onClick={() => setSelectedTime(slot.startTime)}
-                          className={`min-h-[44px] rounded-xl font-mono text-sm tabular-nums transition-colors border ${
-                            disabled
-                              ? 'bg-zinc-900/50 border-zinc-800/60 text-zinc-600 line-through cursor-not-allowed'
+                          className={`min-h-[48px] rounded-xl font-mono text-sm tabular-nums transition-all border flex flex-col items-center justify-center ${
+                            isTaken
+                              ? 'bg-rose-950/65 border-rose-500/45 text-rose-300/60 line-through cursor-not-allowed'
+                              : isPast
+                              ? 'bg-zinc-900/65 border-zinc-800/70 text-zinc-600 line-through cursor-not-allowed'
                               : isSelected
-                              ? 'bg-[#C6A255] border-[#C6A255] text-zinc-950 font-semibold'
-                              : 'bg-[#0A0A0B] border-zinc-800 text-zinc-100 hover:border-[#C6A255]/70'
+                              ? 'bg-emerald-500 border-emerald-200 text-zinc-950 font-bold shadow-[0_0_20px_rgba(16,185,129,0.45)] ring-2 ring-white/80'
+                              : 'bg-emerald-500/20 border-emerald-500/70 text-emerald-100 font-semibold hover:bg-emerald-500/35 hover:border-emerald-400'
                           }`}
                         >
-                          {slot.startTime}
+                          <span>{slot.startTime}</span>
                         </button>
                       );
                     })}
@@ -697,16 +828,9 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
                 )}
               </div>
 
-              {bookingFeedback && (
-                <div
-                  className={`text-xs rounded-xl px-4 py-3 border flex items-center gap-2 ${
-                    bookingFeedback.type === 'ok'
-                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                      : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                  }`}
-                >
-                  {bookingFeedback.type === 'ok' && <Check className="w-4 h-4 shrink-0" />}
-                  <span>{bookingFeedback.text}</span>
+              {bookingError && (
+                <div className="text-xs sm:text-sm rounded-xl px-4 py-3 border bg-rose-500/10 border-rose-500/35 text-rose-200">
+                  {bookingError}
                 </div>
               )}
 
@@ -714,21 +838,81 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
                 type="button"
                 disabled={!selectedTime || bookingBusy}
                 onClick={handleSubmitBooking}
-                className="w-full min-h-[48px] rounded-xl bg-[#C6A255] text-zinc-950 font-semibold text-sm hover:bg-[#DFC070] disabled:opacity-45 disabled:cursor-not-allowed transition-colors inline-flex items-center justify-center gap-2"
+                className="w-full min-h-[54px] rounded-2xl bg-emerald-500 text-zinc-950 font-bold text-base hover:bg-emerald-400 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:cursor-not-allowed transition-colors inline-flex items-center justify-center gap-2 shadow-lg"
               >
-                <Clock className="w-4 h-4" />
+                <Clock className="w-5 h-5" />
                 <span>
                   {bookingBusy
-                    ? t.booking.submitting
+                    ? 'جاري تسجيل الموعد...'
                     : selectedTime
-                    ? `${t.booking.submitRequest} (${selectedDate} · ${selectedTime})`
-                    : t.booking.submitRequest}
+                    ? `أكّد الموعد (${selectedTime})`
+                    : 'اختار وقت بالأخضر باش تأكّد'}
                 </span>
               </button>
             </section>
           </div>
         </div>
       </main>
+
+      {/* BIG TUNISIAN ARABIC CONFIRMATION POPUP MODAL + AUTO REDIRECT TO CLIENT CARD */}
+      {bookingPopup && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          dir="rtl"
+        >
+          <div className="max-w-md w-full bg-[#131418] border-2 border-emerald-500/60 rounded-3xl p-6 sm:p-8 text-center space-y-5 shadow-[0_24px_80px_rgba(16,185,129,0.22)]">
+            <div className="w-18 h-18 mx-auto rounded-full bg-emerald-500/20 border-2 border-emerald-400 flex items-center justify-center text-emerald-300 shadow-[0_0_30px_rgba(16,185,129,0.35)]">
+              <Check className="w-9 h-9 stroke-[2.8]" />
+            </div>
+
+            <div className="space-y-2.5">
+              <h3 className="text-2xl sm:text-[26px] font-bold text-white leading-snug">
+                يعطيك الصحة يا {bookingPopup.customerName}!
+              </h3>
+              <p className="text-base text-emerald-100/90 leading-relaxed">
+                موعدك تسجّل بنجاح. الحجّام تو يكلّمك في أقرب وقت باش يأكّد معاك الموعد.
+              </p>
+            </div>
+
+            <div className="bg-[#0A0A0C] border border-zinc-800 rounded-2xl p-4 space-y-2 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400">الخدمة</span>
+                <span className="font-semibold text-zinc-100">{bookingPopup.serviceName}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-zinc-400">النهار والوقت</span>
+                <span dir="ltr" className="font-mono font-bold text-emerald-400 tabular-nums">
+                  {bookingPopup.date} · {bookingPopup.time}
+                </span>
+              </div>
+            </div>
+
+            <div className="inline-flex items-center justify-center gap-2 text-xs text-[#DFC070]">
+              <PhoneCall className="w-4 h-4 shrink-0" />
+              <span>خلّي تليفونك قريب، الحجّام باش يكلّمك يأكّدلك</span>
+            </div>
+
+            <div className="space-y-2.5 pt-1">
+              <button
+                type="button"
+                onClick={returnToCardView}
+                className="w-full min-h-[52px] rounded-2xl bg-[#C6A255] text-zinc-950 font-bold text-base hover:bg-[#DFC070] transition-colors"
+              >
+                ارجع لكارطتك توّا
+              </button>
+              <p className="text-xs text-zinc-400">
+                باش نرجعوك لكارطتك أوتوماتيك بعد{' '}
+                <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                  {bookingPopup.countdown}
+                </span>{' '}
+                ثواني...
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

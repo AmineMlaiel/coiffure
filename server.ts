@@ -357,10 +357,201 @@ async function verifyAdminBearerToken(req: express.Request): Promise<string | nu
   }
 }
 
+// =============================================================================
+// Server-Side Barber Admin Credential Verification (No Hardcoded Secrets)
+// =============================================================================
+const ADMIN_SESSION_SECRET =
+  (process.env.ADMIN_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+const ADMIN_SESSION_TTL_SEC = 12 * 60 * 60; // 12 hours
+
+interface StoredAdminCredentialHash {
+  usernameNormalized: string;
+  saltHex: string;
+  passwordHashHex: string;
+}
+
+// One-time first-run fallback when BARBER_ADMIN_USERNAME / BARBER_ADMIN_PASSWORD env vars are unset
+let claimedAdminCreds: StoredAdminCredentialHash | null = null;
+
+// Simple in-memory rate limiter for /api/admin/login (max 12 attempts per 15 min per IP)
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkLoginRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    return true;
+  }
+  if (entry.count >= 12) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
+function hashPasswordScrypt(password: string, saltHex: string): Buffer {
+  return crypto.scryptSync(password, Buffer.from(saltHex, 'hex'), 64);
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function getEnvAdminCredentials(): { username: string; password: string } | null {
+  const username = (process.env.BARBER_ADMIN_USERNAME || '').trim();
+  const password = (process.env.BARBER_ADMIN_PASSWORD || '').trim();
+  if (!username || !password) return null;
+  return { username, password };
+}
+
+function signAdminSessionToken(username: string): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload = base64UrlEncode(
+    JSON.stringify({ sub: username, iat: nowSec, exp: nowSec + ADMIN_SESSION_TTL_SEC })
+  );
+  const sig = crypto.createHmac('sha256', ADMIN_SESSION_SECRET).update(payload).digest();
+  return `${payload}.${base64UrlEncode(sig)}`;
+}
+
+function verifyAdminSessionToken(token: string): { sub: string } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+  const expectedSig = base64UrlEncode(
+    crypto.createHmac('sha256', ADMIN_SESSION_SECRET).update(payloadB64).digest()
+  );
+  if (!timingSafeStringEqual(sigB64, expectedSig)) return null;
+  try {
+    const json = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      sub?: string;
+      exp?: number;
+    };
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!json.sub || typeof json.exp !== 'number' || json.exp < nowSec) return null;
+    return { sub: json.sub };
+  } catch {
+    return null;
+  }
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
+
+  // Check whether barber login credentials are configured (env secrets or first-run claimed)
+  app.get('/api/admin/status', (_req, res) => {
+    const envCreds = getEnvAdminCredentials();
+    if (envCreds) {
+      res.json({ configured: true, source: 'env' });
+      return;
+    }
+    if (claimedAdminCreds) {
+      res.json({ configured: true, source: 'claimed' });
+      return;
+    }
+    res.json({ configured: false, source: 'none' });
+  });
+
+  // One-time first-run setup when env secrets are not yet configured (locks itself once claimed)
+  app.post('/api/admin/setup', (req, res) => {
+    if (getEnvAdminCredentials() || claimedAdminCreds) {
+      res.status(409).json({ error: 'Barber credentials are already configured.' });
+      return;
+    }
+    const rawUser = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const rawPass = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    if (rawUser.length < 3 || rawUser.length > 64) {
+      res.status(400).json({ error: 'Username must be between 3 and 64 characters.' });
+      return;
+    }
+    if (rawPass.length < 6 || rawPass.length > 128) {
+      res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+      return;
+    }
+
+    const saltHex = crypto.randomBytes(16).toString('hex');
+    const passwordHashHex = hashPasswordScrypt(rawPass, saltHex).toString('hex');
+    claimedAdminCreds = {
+      usernameNormalized: rawUser.toLowerCase(),
+      saltHex,
+      passwordHashHex,
+    };
+
+    const token = signAdminSessionToken(rawUser);
+    res.json({ ok: true, token, username: rawUser });
+  });
+
+  // Server-side barber credentials login
+  app.post('/api/admin/login', (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkLoginRateLimit(clientIp)) {
+      res.status(429).json({ error: 'Too many login attempts. Please wait a few minutes.' });
+      return;
+    }
+
+    const rawUser = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const rawPass = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    if (!rawUser || !rawPass || rawUser.length > 64 || rawPass.length > 128) {
+      res.status(400).json({ error: 'Enter your barber username and password.' });
+      return;
+    }
+
+    const envCreds = getEnvAdminCredentials();
+    if (envCreds) {
+      const userOk = timingSafeStringEqual(
+        rawUser.toLowerCase(),
+        envCreds.username.toLowerCase()
+      );
+      const passOk = timingSafeStringEqual(rawPass, envCreds.password);
+      if (!userOk || !passOk) {
+        res.status(401).json({ error: 'Invalid username or password.' });
+        return;
+      }
+      const token = signAdminSessionToken(envCreds.username);
+      res.json({ ok: true, token, username: envCreds.username });
+      return;
+    }
+
+    if (!claimedAdminCreds) {
+      res.status(409).json({ error: 'Barber login is not set up yet.' });
+      return;
+    }
+
+    const userOk = timingSafeStringEqual(
+      rawUser.toLowerCase(),
+      claimedAdminCreds.usernameNormalized
+    );
+    const derived = hashPasswordScrypt(rawPass, claimedAdminCreds.saltHex);
+    const expected = Buffer.from(claimedAdminCreds.passwordHashHex, 'hex');
+    const passOk = derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+
+    if (!userOk || !passOk) {
+      res.status(401).json({ error: 'Invalid username or password.' });
+      return;
+    }
+
+    const token = signAdminSessionToken(rawUser);
+    res.json({ ok: true, token, username: rawUser });
+  });
+
+  // Verify an active barber session Bearer token
+  app.get('/api/admin/verify', (req, res) => {
+    const header = req.headers.authorization || '';
+    if (!header.startsWith('Bearer ')) {
+      res.status(401).json({ valid: false });
+      return;
+    }
+    const verified = verifyAdminSessionToken(header.slice(7).trim());
+    if (!verified) {
+      res.status(401).json({ valid: false });
+      return;
+    }
+    res.json({ valid: true, username: verified.sub });
+  });
 
   // Public status check (exposes ONLY whether Wallet credentials are configured; optional ?verify=1 tests Wallet API class handshake)
   app.get('/api/wallet/status', async (req, res) => {
