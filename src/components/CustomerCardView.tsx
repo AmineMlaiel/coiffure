@@ -20,6 +20,7 @@ import {
   formatShortDate,
   generateSlotsForDate,
   getDayKeyForDate,
+  getPublicAppOrigin,
   getTunisToday,
   getUpcomingDates,
 } from '../lib/schedule';
@@ -247,7 +248,7 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
 
   const personalUrl = useMemo(() => {
     if (typeof window === 'undefined') return `/card/${cardToken}`;
-    const base = `${window.location.origin}/card/${cardToken}`;
+    const base = `${getPublicAppOrigin()}/card/${cardToken}`;
     return isDemo ? `${base}?demo=1` : base;
   }, [cardToken, isDemo]);
 

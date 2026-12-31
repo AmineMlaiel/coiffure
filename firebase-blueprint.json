@@ -121,6 +121,12 @@
           "minLength": 6,
           "maxLength": 24
         },
+        "phoneKey": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[0-9]+$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -589,6 +595,24 @@
         }
       },
       "required": ["logId", "action", "actorEmail", "targetId", "summary", "createdAt"]
+    },
+    "PhoneRegistry": {
+      "title": "PhoneRegistry",
+      "description": "PII-free atomic uniqueness lock preventing duplicate card registration for the same normalized phone number.",
+      "type": "object",
+      "properties": {
+        "phoneKey": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[0-9]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["phoneKey", "createdAt"]
     }
   },
   "firestore": {
@@ -643,6 +667,10 @@
     "/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Immutable administrative audit logs."
+    },
+    "/phoneRegistry/{phoneKey}": {
+      "schema": { "$ref": "#/entities/PhoneRegistry" },
+      "description": "PII-free normalized phone uniqueness locks preventing duplicate customer registrations."
     }
   }
 }

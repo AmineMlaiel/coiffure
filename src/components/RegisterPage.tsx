@@ -141,11 +141,22 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
               </div>
             </div>
 
-            {error && (
-              <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3.5 py-2.5">
-                {error}
-              </p>
-            )}
+            {error && (() => {
+              const parts = error.split(' / ');
+              return (
+                <div
+                  role="alert"
+                  className="text-xs sm:text-sm text-rose-200 bg-rose-500/12 border border-rose-500/35 rounded-xl px-4 py-3 space-y-1.5"
+                >
+                  <p className="font-medium leading-relaxed">{parts[0]}</p>
+                  {parts[1] && (
+                    <p dir="rtl" className="text-rose-100/95 font-semibold leading-relaxed text-start">
+                      {parts[1]}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             <button
               type="submit"

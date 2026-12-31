@@ -10,7 +10,6 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
-  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -39,8 +38,48 @@ import {
   isSlotInPast,
   makeSlotKey,
   minutesToTime,
+  normalizePhoneKey,
   timeToMinutes,
 } from './schedule';
+
+export const DUPLICATE_PHONE_ERROR =
+  'This phone number is already registered. Open your existing card link or ask your barber. / الرقم هذا مسجّل قبل! افتح كارطتك القديمة ولا اطلب رابط كارطتك من الحجّام.';
+
+export const DUPLICATE_PHONE_ADMIN_ERROR =
+  'This phone number is already registered to another customer. / الرقم هذا مسجّل عند حريف آخر.';
+
+function isValidNormalizedPhoneKey(key: string): boolean {
+  return /^[0-9]{6,20}$/.test(key);
+}
+
+async function syncMissingPhoneRegistry(customers: Customer[]): Promise<void> {
+  if (customers.length === 0) return;
+  try {
+    const existingSnap = await getDocs(query(collection(db, 'phoneRegistry'), limit(500)));
+    const registeredKeys = new Set(existingSnap.docs.map((d) => d.id));
+    const missingKeys = new Set<string>();
+    for (const c of customers) {
+      const key = c.phoneKey && isValidNormalizedPhoneKey(c.phoneKey)
+        ? c.phoneKey
+        : normalizePhoneKey(c.phoneNumber);
+      if (isValidNormalizedPhoneKey(key) && !registeredKeys.has(key)) {
+        missingKeys.add(key);
+      }
+    }
+    if (missingKeys.size === 0) return;
+    const keysToWrite = Array.from(missingKeys).slice(0, 400);
+    const batch = writeBatch(db);
+    for (const key of keysToWrite) {
+      batch.set(doc(db, 'phoneRegistry', key), {
+        phoneKey: key,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch {
+    // Non-blocking background sync for legacy customer records
+  }
+}
 
 function tsToIso(val: unknown): string {
   if (!val) return new Date().toISOString();
@@ -58,6 +97,7 @@ function normalizeCustomer(data: Record<string, unknown>): Customer {
     cardToken: String(data.cardToken || ''),
     fullName: String(data.fullName || ''),
     phoneNumber: String(data.phoneNumber || ''),
+    phoneKey: data.phoneKey ? String(data.phoneKey) : null,
     createdAt: tsToIso(data.createdAt),
     totalPaidHaircuts: Number(data.totalPaidHaircuts || 0),
     currentStamps: Number(data.currentStamps || 0),
@@ -331,12 +371,13 @@ export const dataService = {
   ): Promise<Customer> {
     const fullName = sanitizeText(fullNameRaw, VALIDATION.FULL_NAME_MAX);
     const phoneNumber = sanitizeText(phoneRaw, VALIDATION.PHONE_MAX);
+    const phoneKey = normalizePhoneKey(phoneNumber);
 
     if (fullName.length < VALIDATION.FULL_NAME_MIN) {
-      throw new Error('Please enter your full name (at least 2 characters).');
+      throw new Error('Please enter your full name / اكتب اسمك ولقبك.');
     }
-    if (phoneNumber.length < VALIDATION.PHONE_MIN) {
-      throw new Error('Please enter a valid phone number.');
+    if (phoneNumber.length < VALIDATION.PHONE_MIN || !isValidNormalizedPhoneKey(phoneKey)) {
+      throw new Error('Please enter a valid phone number / اكتب رقم تليفون صحيح.');
     }
 
     const cardToken = generateSecureCardToken();
@@ -348,6 +389,7 @@ export const dataService = {
       cardToken,
       fullName,
       phoneNumber,
+      phoneKey,
       createdAt: nowIso,
       totalPaidHaircuts: 0,
       currentStamps: 0,
@@ -362,30 +404,61 @@ export const dataService = {
 
     if (isDemo) {
       const store = loadDemoStore();
+      if (store.customers.some((c) => normalizePhoneKey(c.phoneNumber) === phoneKey)) {
+        throw new Error(DUPLICATE_PHONE_ERROR);
+      }
       store.customers.unshift(newCustomer);
       saveDemoStore(store);
       return newCustomer;
     }
 
     try {
-      await setDoc(doc(db, 'customers', cardToken), {
-        customerId,
-        cardToken,
-        fullName,
-        phoneNumber,
-        createdAt: serverTimestamp(),
-        totalPaidHaircuts: 0,
-        currentStamps: 0,
-        availableFreeHaircuts: 0,
-        totalRewardsEarned: 0,
-        totalRewardsRedeemed: 0,
-        lastHaircutDate: null,
-        nextAppointmentDate: null,
-        nextAppointmentTime: null,
-        nextAppointmentStatus: null,
+      await runTransaction(db, async (tx) => {
+        const phoneRef = doc(db, 'phoneRegistry', phoneKey);
+        const phoneSnap = await tx.get(phoneRef);
+        if (phoneSnap.exists()) {
+          throw new Error(DUPLICATE_PHONE_ERROR);
+        }
+
+        tx.set(phoneRef, {
+          phoneKey,
+          createdAt: serverTimestamp(),
+        });
+
+        tx.set(doc(db, 'customers', cardToken), {
+          customerId,
+          cardToken,
+          fullName,
+          phoneNumber,
+          phoneKey,
+          createdAt: serverTimestamp(),
+          totalPaidHaircuts: 0,
+          currentStamps: 0,
+          availableFreeHaircuts: 0,
+          totalRewardsEarned: 0,
+          totalRewardsRedeemed: 0,
+          lastHaircutDate: null,
+          nextAppointmentDate: null,
+          nextAppointmentTime: null,
+          nextAppointmentStatus: null,
+        });
       });
       return newCustomer;
     } catch (error) {
+      if (error instanceof Error && error.message === DUPLICATE_PHONE_ERROR) {
+        throw error;
+      }
+      // Handle concurrent race where another request claimed the phone number first
+      try {
+        const existingPhone = await getDoc(doc(db, 'phoneRegistry', phoneKey));
+        if (existingPhone.exists()) {
+          throw new Error(DUPLICATE_PHONE_ERROR);
+        }
+      } catch (checkErr) {
+        if (checkErr instanceof Error && checkErr.message === DUPLICATE_PHONE_ERROR) {
+          throw checkErr;
+        }
+      }
       handleFirestoreError(error, OperationType.CREATE, `customers/${cardToken}`);
     }
   },
@@ -694,10 +767,14 @@ export const dataService = {
           getDocs(query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(150))),
         ]);
 
+      const customers = custSnap.docs.map((d) => normalizeCustomer(d.data()));
+      // Ensure all legacy customers registered before phoneRegistry are also protected from duplicates
+      await syncMissingPhoneRegistry(customers);
+
       return {
         settings,
         availability,
-        customers: custSnap.docs.map((d) => normalizeCustomer(d.data())),
+        customers,
         visits: visitsSnap.docs.map((d) => normalizeVisit(d.data())),
         rewards: rewardsSnap.docs.map((d) => normalizeReward(d.data())),
         appointments: apptsSnap.docs
@@ -1514,16 +1591,26 @@ export const dataService = {
     const notifId = generateDocId('notif');
     const actorEmail = isDemo ? 'demo@dishbarbershop.tn' : auth.currentUser?.email || 'barber-admin';
     const newStatus = approve ? 'resolved' : 'dismissed';
+    const newPhoneKey = normalizePhoneKey(req.requestedPhone);
+
+    if (approve && !isValidNormalizedPhoneKey(newPhoneKey)) {
+      throw new Error('Requested phone number is invalid.');
+    }
 
     if (isDemo) {
       const store = loadDemoStore();
-      const r = store.correctionRequests.find((item) => item.requestId === req.requestId);
-      if (r) r.status = newStatus;
       if (approve) {
+        const conflict = store.customers.find(
+          (item) => item.cardToken !== req.cardToken && normalizePhoneKey(item.phoneNumber) === newPhoneKey
+        );
+        if (conflict) {
+          throw new Error(DUPLICATE_PHONE_ADMIN_ERROR);
+        }
         const c = store.customers.find((item) => item.cardToken === req.cardToken);
         if (c) {
           c.fullName = req.requestedName;
           c.phoneNumber = req.requestedPhone;
+          c.phoneKey = newPhoneKey;
         }
         store.notifications.unshift({
           notificationId: notifId,
@@ -1534,6 +1621,8 @@ export const dataService = {
           read: false,
         });
       }
+      const r = store.correctionRequests.find((item) => item.requestId === req.requestId);
+      if (r) r.status = newStatus;
       store.auditLogs.unshift({
         logId,
         action: approve ? 'CORRECTION_APPROVED' : 'CORRECTION_DISMISSED',
@@ -1547,14 +1636,53 @@ export const dataService = {
     }
 
     try {
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'correctionRequests', req.requestId), { status: newStatus });
-      if (approve) {
-        batch.update(doc(db, 'customers', req.cardToken), {
+      if (!approve) {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'correctionRequests', req.requestId), { status: newStatus });
+        batch.set(doc(db, 'auditLogs', logId), {
+          logId,
+          action: 'CORRECTION_DISMISSED',
+          actorEmail,
+          targetId: req.customerId,
+          summary: `Dismissed profile correction for ${req.currentName}`,
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+        return;
+      }
+
+      await runTransaction(db, async (tx) => {
+        const custRef = doc(db, 'customers', req.cardToken);
+        const custSnap = await tx.get(custRef);
+        const currentData = custSnap.exists() ? (custSnap.data() as Record<string, unknown>) : null;
+        const oldPhoneKey = currentData
+          ? (typeof currentData.phoneKey === 'string' && isValidNormalizedPhoneKey(currentData.phoneKey)
+              ? currentData.phoneKey
+              : normalizePhoneKey(String(currentData.phoneNumber || '')))
+          : '';
+
+        if (oldPhoneKey !== newPhoneKey) {
+          const newPhoneRef = doc(db, 'phoneRegistry', newPhoneKey);
+          const newPhoneSnap = await tx.get(newPhoneRef);
+          if (newPhoneSnap.exists()) {
+            throw new Error(DUPLICATE_PHONE_ADMIN_ERROR);
+          }
+          tx.set(newPhoneRef, {
+            phoneKey: newPhoneKey,
+            createdAt: serverTimestamp(),
+          });
+          if (isValidNormalizedPhoneKey(oldPhoneKey)) {
+            tx.delete(doc(db, 'phoneRegistry', oldPhoneKey));
+          }
+        }
+
+        tx.update(doc(db, 'correctionRequests', req.requestId), { status: newStatus });
+        tx.update(custRef, {
           fullName: req.requestedName,
           phoneNumber: req.requestedPhone,
+          phoneKey: newPhoneKey,
         });
-        batch.set(doc(db, 'customers', req.cardToken, 'notifications', notifId), {
+        tx.set(doc(db, 'customers', req.cardToken, 'notifications', notifId), {
           notificationId: notifId,
           cardToken: req.cardToken,
           type: 'profile_updated',
@@ -1562,17 +1690,19 @@ export const dataService = {
           createdAt: serverTimestamp(),
           read: false,
         });
-      }
-      batch.set(doc(db, 'auditLogs', logId), {
-        logId,
-        action: approve ? 'CORRECTION_APPROVED' : 'CORRECTION_DISMISSED',
-        actorEmail,
-        targetId: req.customerId,
-        summary: `${approve ? 'Approved' : 'Dismissed'} profile correction for ${req.currentName}`,
-        createdAt: serverTimestamp(),
+        tx.set(doc(db, 'auditLogs', logId), {
+          logId,
+          action: 'CORRECTION_APPROVED',
+          actorEmail,
+          targetId: req.customerId,
+          summary: `Approved profile correction for ${req.currentName}`,
+          createdAt: serverTimestamp(),
+        });
       });
-      await batch.commit();
     } catch (error) {
+      if (error instanceof Error && error.message === DUPLICATE_PHONE_ADMIN_ERROR) {
+        throw error;
+      }
       handleFirestoreError(error, OperationType.UPDATE, `correctionRequests/${req.requestId}`);
     }
   },
@@ -1585,7 +1715,17 @@ export const dataService = {
   ): Promise<void> {
     const fullName = sanitizeText(fullNameRaw, VALIDATION.FULL_NAME_MAX);
     const phoneNumber = sanitizeText(phoneRaw, VALIDATION.PHONE_MAX);
-    if (fullName.length < VALIDATION.FULL_NAME_MIN || phoneNumber.length < VALIDATION.PHONE_MIN) {
+    const newPhoneKey = normalizePhoneKey(phoneNumber);
+    const oldPhoneKey =
+      customer.phoneKey && isValidNormalizedPhoneKey(customer.phoneKey)
+        ? customer.phoneKey
+        : normalizePhoneKey(customer.phoneNumber);
+
+    if (
+      fullName.length < VALIDATION.FULL_NAME_MIN ||
+      phoneNumber.length < VALIDATION.PHONE_MIN ||
+      !isValidNormalizedPhoneKey(newPhoneKey)
+    ) {
       throw new Error('Please enter a valid name and phone number.');
     }
     const logId = generateDocId('log');
@@ -1593,10 +1733,19 @@ export const dataService = {
 
     if (isDemo) {
       const store = loadDemoStore();
+      if (oldPhoneKey !== newPhoneKey) {
+        const conflict = store.customers.find(
+          (item) => item.cardToken !== customer.cardToken && normalizePhoneKey(item.phoneNumber) === newPhoneKey
+        );
+        if (conflict) {
+          throw new Error(DUPLICATE_PHONE_ADMIN_ERROR);
+        }
+      }
       const c = store.customers.find((item) => item.cardToken === customer.cardToken);
       if (c) {
         c.fullName = fullName;
         c.phoneNumber = phoneNumber;
+        c.phoneKey = newPhoneKey;
       }
       store.auditLogs.unshift({
         logId,
@@ -1611,16 +1760,46 @@ export const dataService = {
     }
 
     try {
-      await updateDoc(doc(db, 'customers', customer.cardToken), { fullName, phoneNumber });
-      await setDoc(doc(db, 'auditLogs', logId), {
-        logId,
-        action: 'CUSTOMER_PROFILE_EDITED',
-        actorEmail,
-        targetId: customer.customerId,
-        summary: `Updated profile for ${customer.customerId} -> ${fullName} (${phoneNumber})`,
-        createdAt: serverTimestamp(),
+      await runTransaction(db, async (tx) => {
+        const newPhoneRef = doc(db, 'phoneRegistry', newPhoneKey);
+        const newPhoneSnap = await tx.get(newPhoneRef);
+
+        if (oldPhoneKey !== newPhoneKey) {
+          if (newPhoneSnap.exists()) {
+            throw new Error(DUPLICATE_PHONE_ADMIN_ERROR);
+          }
+          tx.set(newPhoneRef, {
+            phoneKey: newPhoneKey,
+            createdAt: serverTimestamp(),
+          });
+          if (isValidNormalizedPhoneKey(oldPhoneKey)) {
+            tx.delete(doc(db, 'phoneRegistry', oldPhoneKey));
+          }
+        } else if (!newPhoneSnap.exists()) {
+          tx.set(newPhoneRef, {
+            phoneKey: newPhoneKey,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        tx.update(doc(db, 'customers', customer.cardToken), {
+          fullName,
+          phoneNumber,
+          phoneKey: newPhoneKey,
+        });
+        tx.set(doc(db, 'auditLogs', logId), {
+          logId,
+          action: 'CUSTOMER_PROFILE_EDITED',
+          actorEmail,
+          targetId: customer.customerId,
+          summary: `Updated profile for ${customer.customerId} -> ${fullName} (${phoneNumber})`,
+          createdAt: serverTimestamp(),
+        });
       });
     } catch (error) {
+      if (error instanceof Error && error.message === DUPLICATE_PHONE_ADMIN_ERROR) {
+        throw error;
+      }
       handleFirestoreError(error, OperationType.UPDATE, `customers/${customer.cardToken}`);
     }
   },

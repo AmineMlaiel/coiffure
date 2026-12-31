@@ -45,6 +45,7 @@ import {
   formatShortDate,
   formatWhatsAppUrl,
   generateSlotsForDate,
+  getPublicAppOrigin,
   getTunisToday,
   ORDERED_WEEK_DAYS,
   sanitizePhoneForTel,
@@ -390,8 +391,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const registerUrl = useMemo(() => {
     if (typeof window === 'undefined') return '/register';
-    return `${window.location.origin}/register${isDemo ? '?demo=1' : ''}`;
-  }, [isDemo]);
+    return `${getPublicAppOrigin()}/register`;
+  }, []);
 
   const handleQrDetected = async (raw: string) => {
     if (!bundle) return;

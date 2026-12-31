@@ -279,3 +279,33 @@ export function formatWhatsAppUrl(phone: string, text: string): string {
   }
   return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
 }
+
+/**
+ * Normalizes a phone number into a canonical numeric key (6..20 digits) so formatting
+ * variations like "50 123 456", "+216 50 123 456", and "0021650123456" map to the exact same key.
+ */
+export function normalizePhoneKey(phone: string): string {
+  let digits = phone.replace(/\D/g, '');
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  if (digits.length === 8) {
+    digits = `216${digits}`;
+  }
+  return digits;
+}
+
+/**
+ * Resolves the public phone-accessible app origin.
+ * AI Studio's private developer preview host ("ais-dev-*") is auth-gated and inaccessible
+ * when scanned from a customer's phone; convert it to the public shared host ("ais-pre-*").
+ */
+export function getPublicAppOrigin(): string {
+  if (typeof window === 'undefined') return '';
+  const origin = window.location.origin;
+  if (/^https:\/\/ais-dev-/i.test(origin)) {
+    return origin.replace(/^https:\/\/ais-dev-/i, 'https://ais-pre-');
+  }
+  return origin;
+}
+

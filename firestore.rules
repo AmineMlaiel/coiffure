@@ -53,6 +53,10 @@ service cloud.firestore {
       return k is string && k.size() == 16 && k.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}$');
     }
 
+    function isValidPhoneKey(k) {
+      return k is string && k.size() >= 6 && k.size() <= 20 && k.matches('^[0-9]+$');
+    }
+
     function isOptionalString(data, key, maxLen) {
       return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
     }
@@ -104,7 +108,7 @@ service cloud.firestore {
           'totalRewardsEarned', 'totalRewardsRedeemed'
         ])
         && data.keys().hasOnly([
-          'customerId', 'cardToken', 'fullName', 'phoneNumber', 'createdAt',
+          'customerId', 'cardToken', 'fullName', 'phoneNumber', 'phoneKey', 'createdAt',
           'totalPaidHaircuts', 'currentStamps', 'availableFreeHaircuts',
           'totalRewardsEarned', 'totalRewardsRedeemed',
           'lastHaircutDate', 'nextAppointmentDate', 'nextAppointmentTime', 'nextAppointmentStatus'
@@ -113,6 +117,7 @@ service cloud.firestore {
         && isValidToken(data.cardToken) && data.cardToken == tokenPathId
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80
         && data.phoneNumber is string && data.phoneNumber.size() >= 6 && data.phoneNumber.size() <= 24
+        && (!('phoneKey' in data) || data.phoneKey == null || isValidPhoneKey(data.phoneKey))
         && data.createdAt is timestamp
         && data.totalPaidHaircuts is int && data.totalPaidHaircuts >= 0 && data.totalPaidHaircuts <= 10000
         && data.currentStamps is int && data.currentStamps >= 0 && data.currentStamps <= 5
@@ -274,6 +279,14 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPhoneRegistry(data, phonePathId) {
+      return data.keys().hasAll(['phoneKey', 'createdAt'])
+        && data.keys().hasOnly(['phoneKey', 'createdAt'])
+        && isValidPhoneKey(data.phoneKey)
+        && data.phoneKey == phonePathId
+        && data.createdAt is timestamp;
+    }
+
     // =========================================================================
     // Collection Rules
     // =========================================================================
@@ -308,11 +321,20 @@ service cloud.firestore {
       allow get: if isValidToken(cardToken);
       allow list: if isAdmin();
 
-      // Registration: customers can self-register only with strictly zeroed counters.
+      // Registration: customers can self-register only with strictly zeroed counters
+      // and an atomic, newly claimed PII-free phoneRegistry lock.
       allow create: if isValidToken(cardToken)
         && isValidCustomer(incoming(), cardToken)
         && incoming().createdAt == request.time
-        && (isAdmin() || isValidCustomerInitialCounters(incoming()));
+        && (
+          isAdmin() || (
+            isValidCustomerInitialCounters(incoming())
+            && 'phoneKey' in incoming()
+            && isValidPhoneKey(incoming().phoneKey)
+            && !exists(/databases/$(database)/documents/phoneRegistry/$(incoming().phoneKey))
+            && existsAfter(/databases/$(database)/documents/phoneRegistry/$(incoming().phoneKey))
+          )
+        );
 
       // Only verified barber admin can modify stamps, rewards, next appointment, or profile.
       allow update: if isAdmin()
@@ -322,7 +344,7 @@ service cloud.firestore {
         && incoming().cardToken == existing().cardToken
         && incoming().customerId == existing().customerId
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'fullName', 'phoneNumber', 'totalPaidHaircuts', 'currentStamps',
+          'fullName', 'phoneNumber', 'phoneKey', 'totalPaidHaircuts', 'currentStamps',
           'availableFreeHaircuts', 'totalRewardsEarned', 'totalRewardsRedeemed',
           'lastHaircutDate', 'nextAppointmentDate', 'nextAppointmentTime', 'nextAppointmentStatus'
         ]);
@@ -510,6 +532,17 @@ service cloud.firestore {
         && isValidAuditLog(incoming(), logId)
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // PII-Free Atomic Phone Uniqueness Registry (Zero PII / Zero Tokens)
+    match /phoneRegistry/{phoneKey} {
+      allow get: if isValidPhoneKey(phoneKey);
+      allow list: if isAdmin();
+      allow create: if isValidPhoneKey(phoneKey)
+        && isValidPhoneRegistry(incoming(), phoneKey)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidPhoneKey(phoneKey);
     }
   }
 }

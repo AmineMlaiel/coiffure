@@ -172,11 +172,11 @@ async function fetchAuthoritativeCustomer(cardToken: string): Promise<Authoritat
 function getAppOrigin(req: express.Request): string {
   const configured = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
   if (configured && /^https?:\/\//i.test(configured)) {
-    return configured;
+    return configured.replace(/^https:\/\/ais-dev-/i, 'https://ais-pre-');
   }
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
   const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || `localhost:${PORT}`;
-  return `${proto}://${host}`;
+  return `${proto}://${host}`.replace(/^https:\/\/ais-dev-/i, 'https://ais-pre-');
 }
 
 const PUBLIC_FALLBACK_LOGO_PNG =

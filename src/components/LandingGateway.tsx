@@ -9,7 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { Translations } from '../lib/i18n';
-import { sanitizePhoneForTel } from '../lib/schedule';
+import { getPublicAppOrigin, sanitizePhoneForTel } from '../lib/schedule';
 import { DISH_DEFAULT_SERVICES, LanguageCode, ShopSettings } from '../types';
 import { ShopPosterFrame } from './BrandMark';
 import { ShopQrModal } from './QrModal';
@@ -33,7 +33,7 @@ export const LandingGateway: React.FC<LandingGatewayProps> = ({
   const logoTapResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const registerUrl =
-    typeof window !== 'undefined' ? `${window.location.origin}/register` : '/register';
+    typeof window !== 'undefined' ? `${getPublicAppOrigin()}/register` : '/register';
 
   // Hidden Barber Admin entry: tap the DISH BARBERSHOP logo 5 times within 3 seconds
   const handleLogoSecretTap = () => {

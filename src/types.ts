@@ -76,6 +76,7 @@ export interface Customer {
   cardToken: string;
   fullName: string;
   phoneNumber: string;
+  phoneKey?: string | null;
   createdAt: string;
   totalPaidHaircuts: number;
   currentStamps: number; // 0..5 (resets to 0 when 5th stamp unlocks free haircut)
