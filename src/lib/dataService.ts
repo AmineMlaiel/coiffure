@@ -31,6 +31,8 @@ import {
 import { loadDemoStore, resetDemoStore, saveDemoStore } from './demoData';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
+  extractTunisian8Digits,
+  formatTunisianPhone,
   generateCustomerId,
   generateDocId,
   generateSecureCardToken,
@@ -370,15 +372,19 @@ export const dataService = {
     phoneRaw: string
   ): Promise<Customer> {
     const fullName = sanitizeText(fullNameRaw, VALIDATION.FULL_NAME_MAX);
-    const phoneNumber = sanitizeText(phoneRaw, VALIDATION.PHONE_MAX);
-    const phoneKey = normalizePhoneKey(phoneNumber);
+    const local8 = extractTunisian8Digits(phoneRaw);
 
     if (fullName.length < VALIDATION.FULL_NAME_MIN) {
       throw new Error('Please enter your full name / اكتب اسمك ولقبك.');
     }
-    if (phoneNumber.length < VALIDATION.PHONE_MIN || !isValidNormalizedPhoneKey(phoneKey)) {
-      throw new Error('Please enter a valid phone number / اكتب رقم تليفون صحيح.');
+    if (!local8) {
+      throw new Error(
+        'Phone number must be exactly 8 digits (e.g. 50 123 456). / رقم التليفون لازم يكون 8 أرقام (مثال: 50 123 456).'
+      );
     }
+
+    const phoneNumber = formatTunisianPhone(local8);
+    const phoneKey = `216${local8}`;
 
     const cardToken = generateSecureCardToken();
     const customerId = generateCustomerId();
@@ -1801,6 +1807,71 @@ export const dataService = {
         throw error;
       }
       handleFirestoreError(error, OperationType.UPDATE, `customers/${customer.cardToken}`);
+    }
+  },
+
+  async sendInactivityReminders(
+    isDemo: boolean,
+    targets: { customer: Customer; days: number }[]
+  ): Promise<number> {
+    if (targets.length === 0) return 0;
+    const actorEmail = isDemo ? 'demo@dishbarbershop.tn' : auth.currentUser?.email || 'barber-admin';
+    const nowIso = new Date().toISOString();
+    const batchTargets = targets.slice(0, 100);
+
+    if (isDemo) {
+      const store = loadDemoStore();
+      for (const { customer, days } of batchTargets) {
+        store.notifications.unshift({
+          notificationId: generateDocId('notif'),
+          cardToken: customer.cardToken,
+          type: 'inactivity_reminder',
+          message: `وحشتنا يا ${customer.fullName}! عدّاو ${days} يوم من آخر تحجيمة عند Dish Barbershop — احجز موعدك توّا.`,
+          createdAt: nowIso,
+          read: false,
+        });
+      }
+      store.auditLogs.unshift({
+        logId: generateDocId('log'),
+        action: 'INACTIVITY_REMINDERS_SENT',
+        actorEmail,
+        targetId: `${batchTargets.length}_clients`,
+        summary: `Sent 3-week reminder notification to ${batchTargets.length} inactive client(s)`,
+        createdAt: nowIso,
+      });
+      saveDemoStore(store);
+      return batchTargets.length;
+    }
+
+    try {
+      const batch = writeBatch(db);
+      for (const { customer, days } of batchTargets) {
+        const notifId = generateDocId('notif');
+        batch.set(doc(db, 'customers', customer.cardToken, 'notifications', notifId), {
+          notificationId: notifId,
+          cardToken: customer.cardToken,
+          type: 'inactivity_reminder',
+          message: sanitizeText(
+            `وحشتنا يا ${customer.fullName}! عدّاو ${days} يوم من آخر تحجيمة عند Dish Barbershop — احجز موعدك توّا.`,
+            240
+          ),
+          createdAt: serverTimestamp(),
+          read: false,
+        });
+      }
+      const logId = generateDocId('log');
+      batch.set(doc(db, 'auditLogs', logId), {
+        logId,
+        action: 'INACTIVITY_REMINDERS_SENT',
+        actorEmail,
+        targetId: `${batchTargets.length}_clients`,
+        summary: `Sent 3-week reminder notification to ${batchTargets.length} inactive client(s)`,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return batchTargets.length;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'customers/notifications');
     }
   },
 

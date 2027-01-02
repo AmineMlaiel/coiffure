@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { ArrowLeft, ArrowRight, Phone, Scissors, User } from 'lucide-react';
 import { dataService } from '../lib/dataService';
 import { Translations } from '../lib/i18n';
-import { walletClient } from '../lib/walletClient';
 import { Customer, ShopSettings, VALIDATION } from '../types';
 import { BrandMark } from './BrandMark';
 
@@ -19,41 +18,48 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   onBack,
 }) => {
   const [fullName, setFullName] = useState('');
-  const [phoneNumber, setPhoneNumber] = useState('');
+  const [phoneDigits, setPhoneDigits] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handlePhoneChange = (raw: string) => {
+    let digits = raw.replace(/\D/g, '');
+    if (digits.startsWith('00216')) {
+      digits = digits.slice(5);
+    } else if (digits.startsWith('216') && digits.length > 8) {
+      digits = digits.slice(3);
+    }
+    setPhoneDigits(digits.slice(0, 8));
+  };
+
+  const formattedPhoneDisplay =
+    phoneDigits.length <= 2
+      ? phoneDigits
+      : phoneDigits.length <= 5
+      ? `${phoneDigits.slice(0, 2)} ${phoneDigits.slice(2)}`
+      : `${phoneDigits.slice(0, 2)} ${phoneDigits.slice(2, 5)} ${phoneDigits.slice(5, 8)}`;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     const trimmedName = fullName.trim();
-    const trimmedPhone = phoneNumber.trim();
 
     if (trimmedName.length < VALIDATION.FULL_NAME_MIN) {
       setError('Please enter your full name / اكتب اسمك ولقبك.');
       return;
     }
-    if (trimmedPhone.replace(/\D/g, '').length < 6) {
-      setError('Please enter a valid phone number / اكتب رقم تليفون صحيح.');
+    if (phoneDigits.length !== 8) {
+      setError(
+        'Phone number must be exactly 8 digits (e.g. 50 123 456). / رقم التليفون لازم يكون 8 أرقام (مثال: 50 123 456).'
+      );
       return;
     }
 
     setSubmitting(true);
     try {
-      const customer = await dataService.registerCustomer(false, trimmedName, trimmedPhone);
-      const isTopWindow = typeof window !== 'undefined' && window.self === window.top;
-      if (isTopWindow) {
-        const walletRes = await walletClient.createSaveLink(customer.cardToken);
-        if (
-          walletRes.configured &&
-          walletRes.saveUrl &&
-          walletRes.saveUrl.startsWith('https://pay.google.com/gp/v/save/')
-        ) {
-          window.history.replaceState({}, '', `/card/${customer.cardToken}`);
-          window.location.href = walletRes.saveUrl;
-          return;
-        }
-      }
+      const customer = await dataService.registerCustomer(false, trimmedName, phoneDigits);
+      // Open the customer's live digital card immediately so every client gets a working card
+      // regardless of Google Wallet Step 2 Publishing Access status; they can tap "Add to Google Wallet" inside their card.
       onRegistered(customer);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to register right now. Please try again.');
@@ -121,23 +127,37 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
 
             <div className="space-y-2">
               <label htmlFor="reg-phone" className="flex items-baseline justify-between gap-2">
-                <span className="text-sm font-semibold text-zinc-100">Phone Number</span>
+                <span className="text-sm font-semibold text-zinc-100">
+                  Phone Number <span className="text-xs font-normal text-zinc-400">(8 digits)</span>
+                </span>
                 <span dir="rtl" className="text-xs text-zinc-400">
-                  رقم التليفون
+                  رقم التليفون (8 أرقام)
                 </span>
               </label>
-              <div className="relative">
-                <Phone className="w-4 h-4 text-zinc-500 absolute start-3.5 top-1/2 -translate-y-1/2" />
+              <div className="relative flex items-center">
+                <div className="absolute start-3 flex items-center gap-1.5 text-xs font-mono text-[#DFC070] border-e border-zinc-800 pe-2.5 select-none">
+                  <Phone className="w-3.5 h-3.5 text-[#C6A255]" />
+                  <span>+216</span>
+                </div>
                 <input
                   id="reg-phone"
                   type="tel"
+                  inputMode="numeric"
+                  autoComplete="tel-national"
                   required
-                  maxLength={VALIDATION.PHONE_MAX}
-                  value={phoneNumber}
-                  onChange={(e) => setPhoneNumber(e.target.value)}
-                  placeholder="e.g. 50 123 456"
-                  className="w-full min-h-[50px] ps-10 pe-4 rounded-xl bg-[#0A0A0B] border border-zinc-800 text-sm text-zinc-100 font-mono placeholder:font-sans placeholder:text-zinc-500 focus:outline-none focus:border-[#C6A255]"
+                  maxLength={10}
+                  value={formattedPhoneDisplay}
+                  onChange={(e) => handlePhoneChange(e.target.value)}
+                  placeholder="50 123 456"
+                  className="w-full min-h-[50px] ps-24 pe-14 rounded-xl bg-[#0A0A0B] border border-zinc-800 text-base text-zinc-100 font-mono tracking-wider placeholder:text-zinc-600 focus:outline-none focus:border-[#C6A255]"
                 />
+                <span
+                  className={`absolute end-3.5 text-xs font-mono tabular-nums ${
+                    phoneDigits.length === 8 ? 'text-emerald-400 font-bold' : 'text-zinc-500'
+                  }`}
+                >
+                  {phoneDigits.length}/8
+                </span>
               </div>
             </div>
 

@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
+import { renderWalletHeroPng, renderWalletLogoPng } from './src/server/walletGraphics.ts';
 
 dotenv.config();
 
@@ -182,13 +183,15 @@ function getAppOrigin(req: express.Request): string {
 const PUBLIC_FALLBACK_LOGO_PNG =
   'https://fonts.gstatic.com/s/e/notoemoji/latest/1f488/512.png';
 
+function isPublicOrigin(origin: string): boolean {
+  return /^https:\/\//i.test(origin) && !/localhost|127\.0\.0\.1|ais-dev-/i.test(origin);
+}
+
 function resolvePublicLogoUri(origin: string): string {
-  // Dev preview URLs (ais-dev-*) and localhost are auth-gated/private, so Google Wallet's servers
-  // cannot download /pwa-512x512.png from them. Use a public Google CDN 512px PNG in dev/localhost.
-  if (/localhost|127\.0\.0\.1|ais-dev-/i.test(origin)) {
+  if (!isPublicOrigin(origin)) {
     return PUBLIC_FALLBACK_LOGO_PNG;
   }
-  return `${origin}/pwa-512x512.png`;
+  return `${origin}/api/wallet/logo.png?v=2`;
 }
 
 function buildLoyaltyClass(issuerId: string, origin: string, overrideLogoUri?: string) {
@@ -197,14 +200,14 @@ function buildLoyaltyClass(issuerId: string, origin: string, overrideLogoUri?: s
   return {
     id: classId,
     issuerName: 'DISH BARBERSHOP',
-    programName: 'Dish Barbershop — Since 1983',
+    programName: 'VIP LOYALTY · SINCE 1983',
     programLogo: {
       sourceUri: { uri: logoUri },
       contentDescription: {
-        defaultValue: { language: 'en-US', value: 'Dish Barbershop Logo' },
+        defaultValue: { language: 'en-US', value: 'Dish Barbershop Crest' },
       },
     },
-    hexBackgroundColor: '#121215',
+    hexBackgroundColor: '#0E0E11',
     reviewStatus: 'UNDER_REVIEW',
     homepageUri: {
       uri: origin,
@@ -214,73 +217,80 @@ function buildLoyaltyClass(issuerId: string, origin: string, overrideLogoUri?: s
   };
 }
 
-function buildStampVisual(currentStamps: number, availableFree: number): {
-  frontValue: string;
-  stripDetail: string;
-} {
-  const clamped = Math.max(0, Math.min(5, currentStamps));
-  const filled = '●';
-  const empty = '○';
-  const slots = Array.from({ length: 5 }, (_, i) => (i < clamped ? filled : empty));
-  const boxedSlots = slots.map((s) => `[ ${s} ]`).join(' ');
-
-  if (availableFree > 0 && clamped === 0) {
-    return {
-      frontValue: `★ ★ ★ ★ ★  (${availableFree} FREE)`,
-      stripDetail: `[ ★ ] [ ★ ] [ ★ ] [ ★ ] [ ★ ]  —  ${availableFree} Free Haircut Ready! Show this card to your barber.`,
-    };
-  }
-
-  const remaining = Math.max(0, 5 - clamped);
-  const rewardTail =
-    availableFree > 0
-      ? ` · ${availableFree} Free Haircut Ready!`
-      : ` · ${remaining} more paid cut${remaining === 1 ? '' : 's'} for 1 FREE cut`;
-
-  return {
-    frontValue: `${slots.join(' ')}  (${clamped}/5)`,
-    stripDetail: `${boxedSlots}${rewardTail}`,
-  };
-}
-
 function buildLoyaltyObject(
   issuerId: string,
   customer: AuthoritativeCustomer,
-  origin: string
+  origin: string,
+  options?: { includeHeroImage?: boolean }
 ) {
   const classId = `${issuerId}.dish_barbershop_loyalty_v1`;
   const safeSuffix = customer.cardToken.replace(/[^a-zA-Z0-9._-]/g, '_');
   const objectId = `${issuerId}.${safeSuffix}`;
-  const bookingUrl = `${origin}/card/${customer.cardToken}?book=1`;
-  const { frontValue, stripDetail } = buildStampVisual(
-    customer.currentStamps,
-    customer.availableFreeHaircuts
-  );
+  const personalCardUrl = `${origin}/card/${customer.cardToken}`;
+  const bookingUrl = `${personalCardUrl}?book=1`;
+  const clampedStamps = Math.max(0, Math.min(5, customer.currentStamps));
+  const freeCuts = Math.max(0, customer.availableFreeHaircuts);
+  const remaining = Math.max(0, 5 - clampedStamps);
 
-  // Clean Google Wallet pass: no QR barcode, clear 5-stamp visual progress, and ONLY the appointment link.
+  const shouldAttachHero = options?.includeHeroImage !== false && isPublicOrigin(origin);
+  const heroUrl = `${origin}/api/wallet/hero/${encodeURIComponent(customer.cardToken)}.png?s=${clampedStamps}&f=${freeCuts}&v=${Date.now()}`;
+
+  const statusSummary =
+    freeCuts > 0
+      ? `${freeCuts} Free Haircut${freeCuts === 1 ? '' : 's'} Ready! Show this card QR to your barber.`
+      : `${clampedStamps}/5 stamps earned — ${remaining} more paid cut${remaining === 1 ? '' : 's'} until your FREE haircut.`;
+
   return {
     id: objectId,
     classId,
     state: 'ACTIVE',
     accountId: customer.customerId,
     accountName: customer.fullName,
+    ...(shouldAttachHero
+      ? {
+          heroImage: {
+            sourceUri: { uri: heroUrl },
+            contentDescription: {
+              defaultValue: {
+                language: 'en-US',
+                value: `${customer.fullName} — ${clampedStamps} of 5 Dish Barbershop Stamps`,
+              },
+            },
+          },
+        }
+      : {}),
+    barcode: {
+      type: 'QR_CODE',
+      value: personalCardUrl,
+      alternateText: `${customer.fullName} · ${customer.customerId}`,
+    },
     loyaltyPoints: {
       label: 'STAMPS (5 = 1 FREE)',
       balance: {
-        string: frontValue,
+        string:
+          freeCuts > 0 && clampedStamps === 0
+            ? '★ FREE CUT READY'
+            : shouldAttachHero
+            ? `${clampedStamps} / 5`
+            : `${'● '.repeat(clampedStamps)}${'○ '.repeat(5 - clampedStamps)}(${clampedStamps}/5)`,
       },
     },
     secondaryLoyaltyPoints: {
       label: 'FREE CUTS',
       balance: {
-        int: customer.availableFreeHaircuts,
+        int: freeCuts,
       },
     },
     textModulesData: [
       {
-        id: 'stamp_places',
-        header: 'LOYALTY STAMPS',
-        body: stripDetail,
+        id: 'member_card',
+        header: 'MEMBER',
+        body: `${customer.fullName} (${customer.customerId})`,
+      },
+      {
+        id: 'loyalty_progress',
+        header: 'LOYALTY STATUS',
+        body: statusSummary,
       },
     ],
     linksModuleData: {
@@ -288,21 +298,70 @@ function buildLoyaltyObject(
         {
           id: 'book_appointment',
           uri: bookingUrl,
-          description: 'Book Appointment',
+          description: 'Book Appointment / احجز موعدك',
         },
       ],
     },
   };
 }
 
+let syncedClassCacheKey = '';
+
 async function ensureLoyaltyClassExists(creds: WalletCredentials, origin: string): Promise<void> {
+  const cacheKey = `${creds.issuerId}|${origin}|v3`;
+  if (syncedClassCacheKey === cacheKey) return;
+
   const accessToken = await getGoogleWalletAccessToken(creds);
   const classPayload = buildLoyaltyClass(creds.issuerId, origin);
-  const getResp = await fetch(
-    `${WALLET_API_BASE}/loyaltyClass/${encodeURIComponent(classPayload.id)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
-  );
-  if (getResp.ok) return;
+  const classEndpoint = `${WALLET_API_BASE}/loyaltyClass/${encodeURIComponent(classPayload.id)}`;
+
+  const getResp = await fetch(classEndpoint, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+
+  if (getResp.ok) {
+    // Use PATCH without reviewStatus so an APPROVED class is never downgraded back to UNDER_REVIEW
+    const patchBody = {
+      issuerName: classPayload.issuerName,
+      programName: classPayload.programName,
+      programLogo: classPayload.programLogo,
+      hexBackgroundColor: classPayload.hexBackgroundColor,
+      homepageUri: classPayload.homepageUri,
+    };
+    const patchResp = await fetch(classEndpoint, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(patchBody),
+    });
+    if (patchResp.ok) {
+      syncedClassCacheKey = cacheKey;
+      return;
+    }
+    // If custom logo URL isn't live yet (e.g. before republishing), fall back cleanly
+    if (patchResp.status === 400 && classPayload.programLogo.sourceUri.uri !== PUBLIC_FALLBACK_LOGO_PNG) {
+      await fetch(classEndpoint, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          ...patchBody,
+          programLogo: {
+            sourceUri: { uri: PUBLIC_FALLBACK_LOGO_PNG },
+            contentDescription: {
+              defaultValue: { language: 'en-US', value: 'Dish Barbershop Logo' },
+            },
+          },
+        }),
+      }).catch(() => {});
+    }
+    syncedClassCacheKey = cacheKey;
+    return;
+  }
 
   if (getResp.status === 404) {
     const createResp = await fetch(`${WALLET_API_BASE}/loyaltyClass`, {
@@ -313,10 +372,12 @@ async function ensureLoyaltyClassExists(creds: WalletCredentials, origin: string
       },
       body: JSON.stringify(classPayload),
     });
-    if (createResp.ok || createResp.status === 409) return;
+    if (createResp.ok || createResp.status === 409) {
+      syncedClassCacheKey = cacheKey;
+      return;
+    }
 
     const errText = await createResp.text().catch(() => '');
-    // If custom logo URL was unreachable (400), retry once with public 512px PNG fallback
     if (createResp.status === 400 && classPayload.programLogo.sourceUri.uri !== PUBLIC_FALLBACK_LOGO_PNG) {
       const fallbackPayload = buildLoyaltyClass(creds.issuerId, origin, PUBLIC_FALLBACK_LOGO_PNG);
       const retryResp = await fetch(`${WALLET_API_BASE}/loyaltyClass`, {
@@ -327,7 +388,10 @@ async function ensureLoyaltyClassExists(creds: WalletCredentials, origin: string
         },
         body: JSON.stringify(fallbackPayload),
       });
-      if (retryResp.ok || retryResp.status === 409) return;
+      if (retryResp.ok || retryResp.status === 409) {
+        syncedClassCacheKey = cacheKey;
+        return;
+      }
       const retryErr = await retryResp.text().catch(() => '');
       throw new Error(`Wallet LoyaltyClass create failed (HTTP ${retryResp.status}): ${retryErr.slice(0, 200)}`);
     }
@@ -337,6 +401,63 @@ async function ensureLoyaltyClassExists(creds: WalletCredentials, origin: string
 
   const getErr = await getResp.text().catch(() => '');
   throw new Error(`Wallet LoyaltyClass lookup failed (HTTP ${getResp.status}): ${getErr.slice(0, 200)}`);
+}
+
+/**
+ * Upserts the customer's LoyaltyObject directly via Google Wallet REST API BEFORE signing a skinny JWT.
+ * If Google rejects heroImage (e.g. before the app is republished to its public URL), automatically retries
+ * without heroImage so saving to Google Wallet never fails with "Something went wrong".
+ */
+async function upsertLoyaltyObjectWithFallback(
+  creds: WalletCredentials,
+  customer: AuthoritativeCustomer,
+  origin: string
+): Promise<{ objectId: string; usedHeroImage: boolean }> {
+  const accessToken = await getGoogleWalletAccessToken(creds);
+  const fullObject = buildLoyaltyObject(creds.issuerId, customer, origin, {
+    includeHeroImage: true,
+  });
+  const objectEndpoint = `${WALLET_API_BASE}/loyaltyObject/${encodeURIComponent(fullObject.id)}`;
+
+  const existingResp = await fetch(objectEndpoint, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  const exists = existingResp.ok;
+
+  const tryWrite = async (payload: ReturnType<typeof buildLoyaltyObject>) => {
+    const url = exists ? objectEndpoint : `${WALLET_API_BASE}/loyaltyObject`;
+    const method = exists ? 'PUT' : 'POST';
+    return fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+  };
+
+  const firstResp = await tryWrite(fullObject);
+  if (firstResp.ok || (!exists && firstResp.status === 409)) {
+    return { objectId: fullObject.id, usedHeroImage: 'heroImage' in fullObject };
+  }
+
+  const firstErr = await firstResp.text().catch(() => '');
+  console.warn(`Google Wallet object write returned HTTP ${firstResp.status}:`, firstErr.slice(0, 240));
+
+  if (firstResp.status === 400 && 'heroImage' in fullObject) {
+    const fallbackObject = buildLoyaltyObject(creds.issuerId, customer, origin, {
+      includeHeroImage: false,
+    });
+    const retryResp = await tryWrite(fallbackObject);
+    if (retryResp.ok || (!exists && retryResp.status === 409)) {
+      return { objectId: fallbackObject.id, usedHeroImage: false };
+    }
+    const retryErr = await retryResp.text().catch(() => '');
+    throw new Error(`Google Wallet object write failed (HTTP ${retryResp.status}): ${retryErr.slice(0, 240)}`);
+  }
+
+  throw new Error(`Google Wallet object write failed (HTTP ${firstResp.status}): ${firstErr.slice(0, 240)}`);
 }
 
 async function verifyAdminBearerToken(req: express.Request): Promise<string | null> {
@@ -361,8 +482,57 @@ async function verifyAdminBearerToken(req: express.Request): Promise<string | nu
 // Server-Side Barber Admin Credential Verification (No Hardcoded Secrets)
 // =============================================================================
 const ADMIN_SESSION_SECRET =
-  (process.env.ADMIN_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
-const ADMIN_SESSION_TTL_SEC = 12 * 60 * 60; // 12 hours
+  (process.env.ADMIN_SESSION_SECRET || '').trim() ||
+  crypto
+    .createHash('sha256')
+    .update(
+      `${process.env.BARBER_ADMIN_USERNAME || 'dish'}:${process.env.BARBER_ADMIN_PASSWORD || 'local'}:${loadFirebaseConfig().projectId}`
+    )
+    .digest('hex');
+const ADMIN_SESSION_TTL_SEC = 30 * 24 * 60 * 60; // 30 days
+const BARBER_COOKIE_NAME = 'dish_barber_session';
+
+function readBarberSessionCookie(req: express.Request): string | null {
+  const raw = req.headers.cookie || '';
+  if (!raw) return null;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === BARBER_COOKIE_NAME) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return null;
+}
+
+function setBarberSessionCookie(req: express.Request, res: express.Response, token: string): void {
+  const isHttps =
+    req.secure ||
+    (req.headers['x-forwarded-proto'] as string)?.toLowerCase() === 'https';
+  const parts = [
+    `${BARBER_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${ADMIN_SESSION_TTL_SEC}`,
+    isHttps ? 'SameSite=None; Secure' : 'SameSite=Lax',
+  ];
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearBarberSessionCookie(req: express.Request, res: express.Response): void {
+  const isHttps =
+    req.secure ||
+    (req.headers['x-forwarded-proto'] as string)?.toLowerCase() === 'https';
+  const parts = [
+    `${BARBER_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    isHttps ? 'SameSite=None; Secure' : 'SameSite=Lax',
+  ];
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
 
 interface StoredAdminCredentialHash {
   usernameNormalized: string;
@@ -482,6 +652,7 @@ async function startServer() {
     };
 
     const token = signAdminSessionToken(rawUser);
+    setBarberSessionCookie(req, res, token);
     res.json({ ok: true, token, username: rawUser });
   });
 
@@ -512,6 +683,7 @@ async function startServer() {
         return;
       }
       const token = signAdminSessionToken(envCreds.username);
+      setBarberSessionCookie(req, res, token);
       res.json({ ok: true, token, username: envCreds.username });
       return;
     }
@@ -535,22 +707,75 @@ async function startServer() {
     }
 
     const token = signAdminSessionToken(rawUser);
+    setBarberSessionCookie(req, res, token);
     res.json({ ok: true, token, username: rawUser });
   });
 
-  // Verify an active barber session Bearer token
+  // Verify an active barber session via HttpOnly cookie OR Bearer token
   app.get('/api/admin/verify', (req, res) => {
     const header = req.headers.authorization || '';
-    if (!header.startsWith('Bearer ')) {
+    const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    const cookieTok = readBarberSessionCookie(req) || '';
+    const candidate = bearer || cookieTok;
+    if (!candidate) {
       res.status(401).json({ valid: false });
       return;
     }
-    const verified = verifyAdminSessionToken(header.slice(7).trim());
+    const verified = verifyAdminSessionToken(candidate);
     if (!verified) {
       res.status(401).json({ valid: false });
       return;
     }
     res.json({ valid: true, username: verified.sub });
+  });
+
+  // Clear persisted barber session cookie
+  app.post('/api/admin/logout', (req, res) => {
+    clearBarberSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  // Luxury 512x512 gold-on-obsidian Dish Barbershop emblem PNG for Google Wallet class logo
+  app.get('/api/wallet/logo.png', (_req, res) => {
+    try {
+      const png = renderWalletLogoPng();
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(png);
+    } catch (err) {
+      console.error('Wallet logo render error:', err instanceof Error ? err.message : 'Unknown');
+      res.status(500).end();
+    }
+  });
+
+  // Dynamic 1032x336 Google Wallet Hero Banner PNG showing client name & 5 big gold stamps
+  app.get('/api/wallet/hero/:cardToken.png', async (req, res) => {
+    const cardToken = typeof req.params.cardToken === 'string' ? req.params.cardToken.trim() : '';
+    if (!TOKEN_REGEX.test(cardToken)) {
+      res.status(400).end();
+      return;
+    }
+
+    try {
+      const customer = await fetchAuthoritativeCustomer(cardToken);
+      if (!customer) {
+        res.status(404).end();
+        return;
+      }
+
+      const png = renderWalletHeroPng({
+        fullName: customer.fullName,
+        customerId: customer.customerId,
+        currentStamps: customer.currentStamps,
+        availableFreeHaircuts: customer.availableFreeHaircuts,
+      });
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.send(png);
+    } catch (err) {
+      console.error('Wallet hero render error:', err instanceof Error ? err.message : 'Unknown');
+      res.status(500).end();
+    }
   });
 
   // Public status check (exposes ONLY whether Wallet credentials are configured; optional ?verify=1 tests Wallet API class handshake)
@@ -601,43 +826,25 @@ async function startServer() {
       }
 
       const origin = getAppOrigin(req);
+      const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
       await ensureLoyaltyClassExists(creds, origin);
 
-      const loyaltyObject = buildLoyaltyObject(creds.issuerId, customer, origin);
+      // Upsert LoyaltyObject via Google Wallet REST API first (with automatic heroImage fallback)
+      // then sign a skinny JWT referencing the verified object ID so Google Wallet never fails with "Something went wrong".
+      const { objectId } = await upsertLoyaltyObjectWithFallback(creds, customer, origin);
 
-      // If this customer already saved their pass previously, replace it via PUT now so any
-      // layout changes (like removing the QR code or adding 5-stamp places) apply immediately.
-      try {
-        const accessToken = await getGoogleWalletAccessToken(creds);
-        const existingResp = await fetch(
-          `${WALLET_API_BASE}/loyaltyObject/${encodeURIComponent(loyaltyObject.id)}`,
-          { headers: { Authorization: `Bearer ${accessToken}` } }
-        );
-        if (existingResp.ok) {
-          await fetch(
-            `${WALLET_API_BASE}/loyaltyObject/${encodeURIComponent(loyaltyObject.id)}`,
-            {
-              method: 'PUT',
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify(loyaltyObject),
-            }
-          );
-        }
-      } catch {
-        // Non-fatal: JWT save link still creates or opens the object
-      }
+      const origins = Array.from(
+        new Set([origin, reqOrigin].filter((o) => /^https?:\/\//i.test(o)))
+      );
 
       const claims = {
         iss: creds.clientEmail,
         aud: 'google',
         typ: 'savetowallet',
         iat: Math.floor(Date.now() / 1000),
-        origins: [origin],
+        origins,
         payload: {
-          loyaltyObjects: [loyaltyObject],
+          loyaltyObjects: [{ id: objectId }],
         },
       };
 
@@ -649,6 +856,91 @@ async function startServer() {
       res.status(500).json({
         error: 'Could not generate Google Wallet pass. Verify your Wallet Issuer ID and Service Account permissions.',
       });
+    }
+  });
+
+  // Admin-only endpoint: sends real Google Wallet push notifications (TEXT_AND_NOTIFY)
+  // to clients who haven't revisited the barbershop in 3+ weeks (21+ days).
+  app.post('/api/wallet/notify-inactive', async (req, res) => {
+    const adminEmail = await verifyAdminBearerToken(req);
+    if (!adminEmail) {
+      res.status(401).json({ error: 'Unauthorized. Verified barber admin sign-in required.' });
+      return;
+    }
+
+    const rawTokens = Array.isArray(req.body?.cardTokens) ? req.body.cardTokens : [];
+    const tokens: string[] = rawTokens
+      .filter((t: unknown): t is string => typeof t === 'string' && TOKEN_REGEX.test(t.trim()))
+      .map((t: string) => t.trim())
+      .slice(0, 100);
+
+    if (tokens.length === 0) {
+      res.status(400).json({ error: 'No valid customer card tokens provided.' });
+      return;
+    }
+
+    const customMessage =
+      typeof req.body?.customMessage === 'string'
+        ? req.body.customMessage.trim().slice(0, 220)
+        : '';
+
+    const creds = getWalletCredentials();
+    if (!creds) {
+      res.json({ configured: false, walletSent: 0, walletSkipped: tokens.length });
+      return;
+    }
+
+    try {
+      const accessToken = await getGoogleWalletAccessToken(creds);
+      let walletSent = 0;
+      let walletSkipped = 0;
+
+      for (const cardToken of tokens) {
+        try {
+          const customer = await fetchAuthoritativeCustomer(cardToken);
+          if (!customer) {
+            walletSkipped += 1;
+            continue;
+          }
+          const safeSuffix = customer.cardToken.replace(/[^a-zA-Z0-9._-]/g, '_');
+          const objectId = `${creds.issuerId}.${safeSuffix}`;
+          const messageBody =
+            customMessage ||
+            `وحشتنا يا ${customer.fullName}! عدّاو 3 جمعات من آخر تحجيمة عند Dish Barbershop — احجز موعدك توّا!`;
+
+          const msgResp = await fetch(
+            `${WALLET_API_BASE}/loyaltyObject/${encodeURIComponent(objectId)}/addMessage`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                message: {
+                  id: `rem_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+                  header: 'DISH BARBERSHOP · SINCE 1983',
+                  body: messageBody,
+                  messageType: 'TEXT_AND_NOTIFY',
+                },
+              }),
+            }
+          );
+
+          if (msgResp.ok) {
+            walletSent += 1;
+          } else {
+            walletSkipped += 1;
+          }
+        } catch {
+          walletSkipped += 1;
+        }
+      }
+
+      res.json({ configured: true, walletSent, walletSkipped });
+    } catch (err) {
+      console.error('Wallet notify-inactive error:', err instanceof Error ? err.message : 'Unknown');
+      res.status(500).json({ error: 'Failed to send Google Wallet notifications.' });
     }
   });
 
@@ -684,9 +976,9 @@ async function startServer() {
       const accessToken = await getGoogleWalletAccessToken(creds);
       const loyaltyObject = buildLoyaltyObject(creds.issuerId, customer, origin);
 
-      // Use PUT (full replace) so any previously saved card immediately removes the old QR barcode
-      // and displays the updated 5-stamp places on the customer's phone.
-      const putResp = await fetch(
+      // Use PUT (full replace) so any previously saved card immediately updates with
+      // the new big-stamp hero banner, client name, and scannable QR code.
+      let putResp = await fetch(
         `${WALLET_API_BASE}/loyaltyObject/${encodeURIComponent(loyaltyObject.id)}`,
         {
           method: 'PUT',
@@ -697,6 +989,24 @@ async function startServer() {
           body: JSON.stringify(loyaltyObject),
         }
       );
+
+      // Fallback if heroImage endpoint isn't published to the public URL yet
+      if (putResp.status === 400 && 'heroImage' in loyaltyObject) {
+        const fallbackObj = buildLoyaltyObject(creds.issuerId, customer, origin, {
+          includeHeroImage: false,
+        });
+        putResp = await fetch(
+          `${WALLET_API_BASE}/loyaltyObject/${encodeURIComponent(fallbackObj.id)}`,
+          {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(fallbackObj),
+          }
+        );
+      }
 
       if (putResp.status === 404) {
         // Customer hasn't saved their pass to Google Wallet yet — nothing to update

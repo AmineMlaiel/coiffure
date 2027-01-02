@@ -71,7 +71,7 @@ export const GoogleWalletButton: React.FC<GoogleWalletButtonProps> = ({
           href={readySaveUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="w-full min-h-[46px] rounded-xl bg-[#C6A255] hover:bg-[#DFC070] text-zinc-950 font-semibold text-xs sm:text-sm transition-colors inline-flex items-center justify-center gap-2.5 px-4 shadow-sm"
+          className="w-full min-h-[50px] rounded-2xl bg-gradient-to-r from-[#C6A255] via-[#DFC070] to-[#C6A255] hover:brightness-105 text-zinc-950 font-bold text-sm transition-all inline-flex items-center justify-center gap-2.5 px-4 shadow-lg"
         >
           <ExternalLink className="w-4 h-4" />
           <span>Open &amp; Save in Google Wallet</span>
@@ -81,14 +81,16 @@ export const GoogleWalletButton: React.FC<GoogleWalletButtonProps> = ({
           type="button"
           disabled={loading}
           onClick={handleAddToWallet}
-          className="w-full min-h-[46px] rounded-xl bg-black border border-zinc-700 hover:border-[#C6A255] text-white font-semibold text-xs sm:text-sm transition-colors inline-flex items-center justify-center gap-2.5 px-4 shadow-sm"
+          className="w-full min-h-[50px] rounded-2xl bg-[#111114] border border-[#C6A255]/50 hover:border-[#DFC070] text-white font-semibold text-sm transition-colors inline-flex items-center justify-center gap-2.5 px-4 shadow-sm"
         >
           {loading ? (
             <Loader2 className="w-4 h-4 animate-spin text-[#DFC070]" />
           ) : (
             <Wallet className="w-4 h-4 text-[#DFC070]" />
           )}
-          <span>{loading ? 'Preparing Google Wallet Pass...' : 'Add to Google Wallet'}</span>
+          <span>
+            {loading ? 'Preparing Google Wallet...' : 'Add to Google Wallet · زيدها للـ Wallet'}
+          </span>
         </button>
       )}
 
@@ -104,9 +106,7 @@ export const GoogleWalletButton: React.FC<GoogleWalletButtonProps> = ({
               <div>
                 <h3 className="font-display text-lg text-zinc-100">Google Wallet Card Preview</h3>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  {isDemo
-                    ? 'Demo Mode preview of how this Dish Barbershop card saves into Google Wallet.'
-                    : 'Server Google Wallet credentials are needed to issue live passes.'}
+                  Your live Dish Barbershop card with big gold stamps &amp; barber QR.
                 </p>
               </div>
               <button
@@ -119,11 +119,11 @@ export const GoogleWalletButton: React.FC<GoogleWalletButtonProps> = ({
               </button>
             </div>
 
-            {/* Realistic Google Wallet Loyalty Pass Mock */}
-            <div className="rounded-3xl bg-[#151518] border border-zinc-700 overflow-hidden shadow-2xl">
-              <div className="px-5 py-4 flex items-center justify-between border-b border-zinc-800">
+            {/* Realistic Luxury Google Wallet Loyalty Pass Preview */}
+            <div className="rounded-3xl bg-[#0E0E11] border border-[#C6A255]/45 overflow-hidden shadow-2xl">
+              <div className="px-5 py-4 flex items-center justify-between border-b border-zinc-800/80">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-full bg-[#C6A255] text-zinc-950 font-display font-bold flex items-center justify-center text-sm">
+                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#FAF0CA] to-[#9A7428] text-zinc-950 font-display font-bold flex items-center justify-center text-sm">
                     D
                   </div>
                   <div className="text-xs font-semibold tracking-wider text-zinc-100">
@@ -135,43 +135,25 @@ export const GoogleWalletButton: React.FC<GoogleWalletButtonProps> = ({
                 </span>
               </div>
 
+              {/* Dynamic Server-Rendered Hero Preview */}
+              <img
+                src={`/api/wallet/hero/${encodeURIComponent(customer.cardToken)}.png?s=${customer.currentStamps}&f=${customer.availableFreeHaircuts}`}
+                alt={`${customer.fullName} stamps banner`}
+                className="w-full h-auto block border-b border-zinc-800/80"
+              />
+
               <div className="p-5 space-y-4">
-                <div>
-                  <div className="text-xs text-zinc-400">Member</div>
-                  <div className="text-lg font-semibold text-white">{customer.fullName}</div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-4 text-xs">
-                  <div>
-                    <div className="text-zinc-400">Stamps (5 = 1 Free)</div>
-                    <div className="font-mono text-base font-semibold text-[#F4E3B2] tabular-nums mt-0.5">
-                      {customer.currentStamps} / 5
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-zinc-400">Free Haircuts</div>
-                    <div className="font-mono text-base font-semibold text-white tabular-nums mt-0.5">
-                      {customer.availableFreeHaircuts}
-                    </div>
-                  </div>
-                </div>
-
                 <div className="bg-white rounded-2xl p-4 flex flex-col items-center gap-2">
                   <QRCodeSVG
                     value={personalUrl}
-                    size={132}
+                    size={136}
                     level="M"
                     bgColor="#FFFFFF"
                     fgColor="#0A0A0B"
                   />
                   <span className="font-mono text-xs text-zinc-900 font-semibold tabular-nums">
-                    {customer.customerId}
+                    {customer.fullName} · {customer.customerId}
                   </span>
-                </div>
-
-                <div className="text-[11px] text-zinc-400 flex items-center justify-between pt-1">
-                  <span>{settings.shopPhone}</span>
-                  <span>{settings.shopInstagram}</span>
                 </div>
               </div>
             </div>
@@ -183,9 +165,7 @@ export const GoogleWalletButton: React.FC<GoogleWalletButtonProps> = ({
             )}
 
             <div className="text-xs text-zinc-400 leading-relaxed">
-              Once <span className="font-mono text-zinc-200">GOOGLE_WALLET_ISSUER_ID</span> and{' '}
-              <span className="font-mono text-zinc-200">GOOGLE_WALLET_SERVICE_ACCOUNT_JSON</span>{' '}
-              are added in Secrets, customers tapping this button (or finishing QR registration) are redirected straight into Google Wallet.
+              Your web card works immediately on every phone. Once Google approves Publishing Access in Google Pay &amp; Wallet Console, all customers can also save this pass into Google Wallet.
             </div>
 
             <button

@@ -281,10 +281,39 @@ export function formatWhatsAppUrl(phone: string, text: string): string {
 }
 
 /**
+ * Extracts strictly 8 Tunisian local digits from inputs like "50 123 456", "50123456",
+ * "+216 50 123 456", or "0021650123456". Returns null if not exactly 8 local digits.
+ */
+export function extractTunisian8Digits(phone: string): string | null {
+  let digits = phone.replace(/\D/g, '');
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith('216') && digits.length === 11) {
+    digits = digits.slice(3);
+  }
+  if (digits.length === 8) {
+    return digits;
+  }
+  return null;
+}
+
+export function formatTunisianPhone(digits8: string): string {
+  const clean = digits8.replace(/\D/g, '').slice(0, 8);
+  if (clean.length <= 2) return clean;
+  if (clean.length <= 5) return `${clean.slice(0, 2)} ${clean.slice(2)}`;
+  return `${clean.slice(0, 2)} ${clean.slice(2, 5)} ${clean.slice(5, 8)}`;
+}
+
+/**
  * Normalizes a phone number into a canonical numeric key (6..20 digits) so formatting
  * variations like "50 123 456", "+216 50 123 456", and "0021650123456" map to the exact same key.
  */
 export function normalizePhoneKey(phone: string): string {
+  const local8 = extractTunisian8Digits(phone);
+  if (local8) {
+    return `216${local8}`;
+  }
   let digits = phone.replace(/\D/g, '');
   if (digits.startsWith('00')) {
     digits = digits.slice(2);

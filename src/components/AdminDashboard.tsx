@@ -3,6 +3,7 @@ import { User as FirebaseUser } from 'firebase/auth';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import {
   ArrowLeft,
+  Bell,
   Calendar,
   CalendarDays,
   Check,
@@ -111,25 +112,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [authError, setAuthError] = useState<string | null>(null);
   const [lastScanFeedback, setLastScanFeedback] = useState<LastScanFeedback | null>(null);
 
-  // Server-verified Barber Credentials session (kept in React memory only — never localStorage)
+  // Server-verified Barber Credentials session (persisted via 30-day HttpOnly cookie so barber stays signed in)
   const [credStatus, setCredStatus] = useState<'loading' | 'configured' | 'needs_setup'>('loading');
+  const [sessionChecking, setSessionChecking] = useState(true);
   const [barberSessionToken, setBarberSessionToken] = useState<string | null>(null);
   const [barberUsername, setBarberUsername] = useState<string | null>(null);
   const [loginAddress, setLoginAddress] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
+  const [notifyingInactive, setNotifyingInactive] = useState(false);
 
   useEffect(() => {
     let active = true;
-    fetch('/api/admin/status')
-      .then((res) => res.json())
-      .then((data: { configured?: boolean }) => {
+    Promise.all([
+      fetch('/api/admin/status', { credentials: 'include' })
+        .then((res) => res.json())
+        .catch(() => ({ configured: true })),
+      fetch('/api/admin/verify', { credentials: 'include' })
+        .then(async (res) => (res.ok ? ((await res.json()) as { valid?: boolean; username?: string }) : null))
+        .catch(() => null),
+    ])
+      .then(([statusData, verifyData]) => {
         if (!active) return;
-        setCredStatus(data.configured ? 'configured' : 'needs_setup');
+        setCredStatus((statusData as { configured?: boolean })?.configured ? 'configured' : 'needs_setup');
+        if (verifyData?.valid) {
+          setBarberSessionToken('cookie-session');
+          setBarberUsername(verifyData.username || 'Barber');
+        }
       })
-      .catch(() => {
-        if (!active) return;
-        setCredStatus('configured');
+      .finally(() => {
+        if (active) setSessionChecking(false);
       });
     return () => {
       active = false;
@@ -176,7 +188,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setBarberSessionToken(null);
     setBarberUsername(null);
     setLoginPassword('');
-    await signOutBarber();
+    await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
   };
 
   const handleCredentialsSubmit = async (e: React.FormEvent) => {
@@ -193,6 +205,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const endpoint = credStatus === 'needs_setup' ? '/api/admin/setup' : '/api/admin/login';
       const resp = await fetch(endpoint, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
@@ -554,9 +567,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [bundle, manDate]);
 
   // =========================================================================
-  // Hidden Barber Login Gate (Step 1: Barber Credentials -> Step 2: Live DB)
+  // Hidden Barber Login Gate (Auto-restores 30-day session cookie; no repeated email prompt)
   // =========================================================================
-  if (!barberSessionToken || !authReady || !isBootstrappedAdmin(authUser)) {
+  if (sessionChecking || !authReady) {
+    return (
+      <div className="min-h-screen bg-[#0A0A0B] text-zinc-100 flex items-center justify-center p-6">
+        <div className="text-center space-y-3">
+          <RefreshCw className="w-6 h-6 text-[#C6A255] animate-spin mx-auto" />
+          <p className="text-sm text-zinc-400">Opening Barber Dashboard...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!barberSessionToken || !isBootstrappedAdmin(authUser)) {
     return (
       <div dir="ltr" className="min-h-screen bg-[#0A0A0B] text-zinc-100 flex flex-col">
         <header className="h-16 border-b border-zinc-800/80 px-6 flex items-center justify-between">
@@ -718,7 +742,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const plusSubTitle: Partial<Record<AdminSection, string>> = {
     customers: 'Customers & Stamps',
     rewards: 'Free Haircut Rewards',
-    inactive: 'Inactive Clients (15+ Days)',
+    inactive: 'Inactive Clients (3+ Weeks)',
     audit: 'Audit Log & Edit Requests',
   };
 
@@ -1101,9 +1125,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <Clock className="w-5 h-5" />
                       </div>
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-zinc-100">Inactive Clients (15+ Days)</div>
+                        <div className="text-sm font-semibold text-zinc-100">Inactive Clients (3+ Weeks)</div>
                         <div className="text-xs text-zinc-400 mt-0.5 truncate">
-                          {kpis.inactiveCustomers} clients to follow up via Call or WhatsApp
+                          {kpis.inactiveCustomers} clients · send Wallet push, Card alert, or WhatsApp
                         </div>
                       </div>
                     </div>
@@ -1902,21 +1926,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               )}
 
-              {/* ======================= SECTION 7: INACTIVE CUSTOMERS (15+ DAYS) ======================= */}
+              {/* ======================= SECTION 7: INACTIVE CUSTOMERS (3+ WEEKS / 21+ DAYS) ======================= */}
               {section === 'inactive' && (
                 <section className="bg-[#121215] border border-zinc-800 rounded-2xl p-5 sm:p-6 space-y-4">
-                  <div>
-                    <h2 className="font-display text-lg text-zinc-100">
-                      Inactive Customers (More Than 15 Days)
-                    </h2>
-                    <p className="text-xs text-zinc-400 mt-1">
-                      Manual outreach shortcuts open your phone dialer or WhatsApp app directly — no paid messaging APIs required.
-                    </p>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-lg text-zinc-100">
+                        Inactive Clients (3+ Weeks · 21+ Days)
+                      </h2>
+                      <p className="text-xs text-zinc-400 mt-1">
+                        Send a real Google Wallet push notification + digital card alert in 1 tap, or reach out via WhatsApp / Call.
+                      </p>
+                    </div>
+                    {inactiveCustomersList.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={notifyingInactive}
+                        onClick={async () => {
+                          setNotifyingInactive(true);
+                          try {
+                            await dataService.sendInactivityReminders(isDemo, inactiveCustomersList);
+                            const tokens = inactiveCustomersList.map((item) => item.customer.cardToken);
+                            const walletRes = await walletClient.sendInactiveNotifications(tokens);
+                            await loadData();
+                            showToast(
+                              walletRes.walletSent > 0
+                                ? `Sent 3-week reminder to ${tokens.length} clients (${walletRes.walletSent} Google Wallet push delivered)!`
+                                : `Sent 3-week card reminder to ${tokens.length} client(s)!`
+                            );
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : 'Could not send reminders.');
+                          } finally {
+                            setNotifyingInactive(false);
+                          }
+                        }}
+                        className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-[#C6A255] via-[#DFC070] to-[#C6A255] text-zinc-950 font-bold text-xs sm:text-sm hover:brightness-105 disabled:opacity-60 inline-flex items-center justify-center gap-2 shrink-0"
+                      >
+                        <Bell className="w-4 h-4" />
+                        <span>
+                          {notifyingInactive
+                            ? 'Sending...'
+                            : `Notify All (${inactiveCustomersList.length})`}
+                        </span>
+                      </button>
+                    )}
                   </div>
 
                   {inactiveCustomersList.length === 0 ? (
                     <p className="text-sm text-zinc-500 py-4">
-                      All active customers have visited within the past 15 days.
+                      All active clients have visited within the past 3 weeks (21 days).
                     </p>
                   ) : (
                     <ul className="divide-y divide-zinc-800/80">
@@ -1929,7 +1987,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <div className="text-sm font-semibold text-zinc-100">
                               {c.fullName}{' '}
                               <span className="font-mono text-xs text-amber-400 font-normal tabular-nums">
-                                · {days} days ago
+                                · {days} days ago ({Math.floor(days / 7)}+ weeks)
                               </span>
                             </div>
                             <div className="text-xs text-zinc-400 font-mono tabular-nums">
@@ -1937,7 +1995,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               {c.currentStamps}/5 stamps
                             </div>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={notifyingInactive}
+                              onClick={async () => {
+                                setNotifyingInactive(true);
+                                try {
+                                  await dataService.sendInactivityReminders(isDemo, [{ customer: c, days }]);
+                                  const walletRes = await walletClient.sendInactiveNotifications([c.cardToken]);
+                                  await loadData();
+                                  showToast(
+                                    walletRes.walletSent > 0
+                                      ? `Google Wallet push + card alert sent to ${c.fullName}!`
+                                      : `Card reminder sent to ${c.fullName}!`
+                                  );
+                                } catch (err) {
+                                  showToast(err instanceof Error ? err.message : 'Could not send notification.');
+                                } finally {
+                                  setNotifyingInactive(false);
+                                }
+                              }}
+                              className="min-h-[38px] px-3 rounded-lg bg-[#C6A255]/20 border border-[#C6A255]/45 text-[#F4E3B2] text-xs font-semibold hover:bg-[#C6A255]/30 disabled:opacity-60 inline-flex items-center gap-1.5"
+                            >
+                              <Bell className="w-3.5 h-3.5" />
+                              Notify
+                            </button>
                             <a
                               href={`tel:${sanitizePhoneForTel(c.phoneNumber)}`}
                               className="min-h-[38px] px-3 rounded-lg bg-zinc-800 text-zinc-100 text-xs font-medium hover:bg-zinc-700 inline-flex items-center gap-1.5"
@@ -1948,14 +2031,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <a
                               href={formatWhatsAppUrl(
                                 c.phoneNumber,
-                                `Salam ${c.fullName}, it's Dish Barbershop! It's been ${days} days since your last cut. Book anytime from your digital card.`
+                                `عسلامة ${c.fullName}، وحشتنا في Dish Barbershop! عدّاو ${days} يوم من آخر تحجيمة. احجز موعدك وقت ما تحب من كارطتك الرقمية.`
                               )}
                               target="_blank"
                               rel="noreferrer"
                               className="min-h-[38px] px-3 rounded-lg bg-emerald-600/20 border border-emerald-500/35 text-emerald-300 text-xs font-medium hover:bg-emerald-600/30 inline-flex items-center gap-1.5"
                             >
                               <MessageCircle className="w-3.5 h-3.5" />
-                              WhatsApp App
+                              WhatsApp
                             </a>
                           </div>
                         </li>

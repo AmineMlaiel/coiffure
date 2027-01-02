@@ -481,7 +481,8 @@
             "appointment_cancelled",
             "appointment_rejected",
             "appointment_completed",
-            "profile_updated"
+            "profile_updated",
+            "inactivity_reminder"
           ]
         },
         "message": {

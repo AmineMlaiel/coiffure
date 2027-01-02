@@ -33,6 +33,7 @@ import {
   VALIDATION,
 } from '../types';
 import { BrandMark } from './BrandMark';
+import { GoogleWalletButton } from './GoogleWalletButton';
 
 const TUNISIAN_DAY_LABELS: Record<DayKey, string> = {
   monday: 'الإثنين',
@@ -642,6 +643,14 @@ export const CustomerCardView: React.FC<CustomerCardViewProps> = ({
               <Calendar className="w-4 h-4" />
               <span>احجز موعدك</span>
             </button>
+
+            {/* 1-Tap Save to Google Wallet (Luxury Pass with Client Name, Big Stamps & Barber QR) */}
+            <GoogleWalletButton
+              customer={customer}
+              settings={settings}
+              personalUrl={personalUrl}
+              isDemo={isDemo}
+            />
           </div>
 
           {/* RIGHT COLUMN: TUNISIAN ARABIC + TLSCONTACT-STYLE APPOINTMENT BOOKING */}

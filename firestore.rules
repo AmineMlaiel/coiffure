@@ -241,7 +241,8 @@ service cloud.firestore {
         && data.type in [
           'stamp_confirmed', 'reward_unlocked', 'reward_redeemed',
           'appointment_submitted', 'appointment_confirmed', 'appointment_cancelled',
-          'appointment_rejected', 'appointment_completed', 'profile_updated'
+          'appointment_rejected', 'appointment_completed', 'profile_updated',
+          'inactivity_reminder'
         ]
         && data.message is string && data.message.size() >= 2 && data.message.size() <= 240
         && data.createdAt is timestamp
